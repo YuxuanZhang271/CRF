@@ -3,9 +3,9 @@
 ## Start here
 
 - Read [README.md](README.md) for the system, setup, launch modes, operation, shortcuts, and tasks.
-- Read [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for the code map, advanced configuration, control details, dependency handling, and validation commands.
 - For voice work, also read [src/llm/README.md](src/llm/README.md) and the relevant vendored SDK documentation.
-- Keep README focused on helping users configure, run, and operate CRF. Put implementation rationale and developer references in the development guide.
+- Use the source-of-truth table and validation guidance below for code and testing details.
+- Keep README focused on helping users configure, run, and operate CRF. Put implementation rationale in this file or relevant code documentation.
 - The shortcut and task references are consolidated into README. Update its corresponding sections when behavior changes.
 
 ## Environment and entry points
@@ -39,15 +39,15 @@
 - Preserve stop acknowledgements, input lease expiry, calibration/capability checks, RCM validity, and locks during task/Freedrive transitions.
 - Route accepted voice and dashboard tasks through the shared task coordinator. Keep task IDs synchronized with README and voice mappings.
 - LISTEN gates task triggering, not recognition. Disabling LISTEN leaves active tasks running; fast spoken Stop also requires LISTEN to be on.
-- Preserve CB3 Freedrive's `teachMode()` / `endTeachMode()` compatibility calls unless the supported controller requirements change. See the development guide for context.
+- Preserve CB3 Freedrive's `teachMode()` / `endTeachMode()` compatibility calls unless the supported controller requirements change.
 - Treat `src/llm/streamingcommand_sdk/` as vendored source; retain licenses, notices, and provenance. `dependencies/kdl_parser` is the only declared submodule; preserve the recorded commit unless an update is requested.
 - Keep generated build files, caches, downloaded models, recordings, and logs out of Git. Retain the bundled YOLO weights, GTS SDK binaries, and SDK model manifest/configuration.
 - Keep local and downloaded checkpoints under `models/scope/` or `models/llm/`; the bundled Test-mode detector at `models/scope/yolov8n.pt` is the tracked exception.
-- Put reusable project facts here or in the development guide, not transient progress reports or machine-specific session notes.
+- Put reusable project facts here or in relevant code documentation, not transient progress reports or machine-specific session notes.
 
 ## Validation
 
-- Run relevant Python tests using the activated `crf` environment and relevant dashboard tests with Node. Full commands are in [the development guide](docs/DEVELOPMENT.md#validation).
+- Run relevant Python tests using the activated `crf` environment and relevant dashboard tests with Node.
 - Changes to motion, stop behavior, voice dispatch, or recording need the corresponding hardware-free regression checks. Native driver changes also need appropriate x86 build/native checks when the toolchain is available.
 - For documentation-only changes, check local links/anchors, executable paths, supported flags/defaults, task IDs, and shortcut mappings. Do not start hardware to validate prose.
 - Use `git diff --ignore-submodules=all --check` for whitespace checks. Report any checks that could not run and their concrete cause.

@@ -28,9 +28,10 @@ SOURCE_FILES = {
     "YOLO26m_TeCNO_fold0.pt":
         Path("temporal_checkpoints/Gastro28/YOLO26m_TeCNO_fold0.pt"),
 }
-REQUIRED_SCOPE_MODELS = (
-    "gastro28_yolo26m_seg.pt",
+REQUIRED_SCOPE_MODELS = ("gastro28_yolo26m_seg.pt",)
+TEMPORAL_SCOPE_MODELS = (
     "YOLO26m_CausalMSTCN_fold0.pt",
+    "YOLO26m_TeCNO_fold0.pt",
 )
 
 
@@ -88,9 +89,17 @@ def stage_scope_models(source_root=None):
 
     for name in REQUIRED_SCOPE_MODELS:
         verify_model(SCOPE_MODELS / name, expected_by_name[name])
-    alternative = SCOPE_MODELS / "YOLO26m_TeCNO_fold0.pt"
-    if alternative.exists():
-        verify_model(alternative, expected_by_name[alternative.name])
+    temporal_models = []
+    for name in TEMPORAL_SCOPE_MODELS:
+        path = SCOPE_MODELS / name
+        if path.exists():
+            verify_model(path, expected_by_name[name])
+            temporal_models.append(path)
+    if not temporal_models:
+        raise FileNotFoundError(
+            f"Install one temporal checkpoint under {SCOPE_MODELS}: "
+            f"{', '.join(TEMPORAL_SCOPE_MODELS)}"
+        )
 
 
 def _sdk_environment():
