@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 
 
-MODEL_PATH = Path(__file__).with_name("yolov8n.pt")
+MODEL_PATH = Path(__file__).resolve().parents[2] / "models" / "scope" / "yolov8n.pt"
 CATEGORIES = {0: "person", 39: "bottle", 41: "cup", 46: "banana", 56: "chair"}
 COLORS = {
     0: (242, 189, 77),

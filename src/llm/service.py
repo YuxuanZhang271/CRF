@@ -360,7 +360,7 @@ class LLMService:
                 await asyncio.gather(*jobs, return_exceptions=True)
 
     async def _dispatch(self, event, generation, expected_revision=None):
-        from tasks import TaskCoordinator
+        from runtime.tasks import TaskCoordinator
         from scope.yolo import CATEGORIES
         def current_categories():
             return getattr(self.server.camera, 'categories', lambda: CATEGORIES)()
@@ -434,7 +434,7 @@ class LLMService:
         revision, self._owned_revision = self._owned_revision, None
         if revision is None:
             return
-        from tasks import TaskCoordinator
+        from runtime.tasks import TaskCoordinator
         await asyncio.to_thread(TaskCoordinator(self.server).select, 0, expected_revision=revision)
 
     def close(self):

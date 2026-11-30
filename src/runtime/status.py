@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 
-RECORDINGS_DIR = Path(__file__).resolve().parents[1] / 'recordings'
+RECORDINGS_DIR = Path(__file__).resolve().parents[2] / 'recordings'
 SEGMENT_SECONDS = 300
 STATE_HZ = 20
 QUEUE_ITEMS = 4096
@@ -84,7 +84,8 @@ class Status:
     def __init__(self, server, launch_config):
         self.server = server
         self.launch_config = json_value(launch_config)
-        config_path = Path(launch_config.get('llm_config') or Path(__file__).with_name('llm') / 'settings.json')
+        config_path = Path(launch_config.get('llm_config') or
+                           Path(__file__).resolve().parents[1] / 'llm' / 'settings.json')
         try:
             self.voice_settings = json.loads(config_path.read_text(encoding='utf-8-sig'))
         except (OSError, ValueError) as error:

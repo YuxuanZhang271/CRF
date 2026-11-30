@@ -47,17 +47,27 @@ From the repository root, with `crf` activated:
 
 ```powershell
 python -m pip install -r src/llm/requirements.txt
-python -m streamingcommand.cli --config src/llm/settings.json doctor
-python -m streamingcommand.cli --config src/llm/settings.json download
+python src/tools/prepare_models.py --skip-scope
 python src/llm/streamingcommand_sdk/example/recognize.py
 python src/llm/streamingcommand_sdk/example/live_recognize.py
+```
+
+To inspect or download only the configured SDK resources without the optional
+Kokoro files:
+
+```powershell
+python -m streamingcommand.cli --config src/llm/settings.json doctor
+python -m streamingcommand.cli --config src/llm/settings.json download
 ```
 
 The requirements pin the CUDA 13.0 PyTorch/TorchVision/TorchAudio 2.11 package
 set and the installed speech stack. `environment.yaml` includes this file.
 `settings.json` retains the archive's pinned model revisions, V17 Cantonese ASR,
 clarification-hybrid command model, original recognition logic, and disabled
-CUDA graphs. The model manifest describes approximately 11.5 GB of downloads.
+CUDA graphs. Its `cache_dir` places SDK downloads under `models/llm/`; the
+preparation utility also caches the optional Kokoro clarification-speech weights
+there. The model manifest describes approximately 11.5 GB of core voice-model
+downloads, in addition to the optional speech synthesizer.
 The SDK validates pinned model file sizes and SHA-256 hashes.
 
 Test mode's person/bottle/cup/banana/chair target candidates and Full mode's
@@ -117,8 +127,9 @@ mid-stream. Camera/state storage remains JSONL/MJPEG, with additive schema v2
 media references. See [recording coverage](../../docs/DEVELOPMENT.md#recording-and-diagnostics).
 
 `streamingcommand_sdk/` is vendored from the supplied CRF-LLM archive. Its Apache
-license, notices, model provenance, and documentation are retained. Model weights
-stay in user caches and are not included in the repository.
+license, notices, model provenance, and documentation are retained. Downloaded
+model weights stay in the ignored project-local `models/llm/` cache and are not
+included in the repository.
 
 The dashboard opens cached models offline. Run the download command before
 starting the app; missing weights produce an actionable error. Downloads occur outside

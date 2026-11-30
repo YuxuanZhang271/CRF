@@ -144,9 +144,12 @@ recordings/
 # ---------------------------------------------------------
 # Downloaded model weights / local caches
 # ---------------------------------------------------------
-models/
+/models/*
+!/models/scope/
+/models/scope/*
+!/models/scope/yolov8n.pt
 .huggingface/
-# The bundled src/scope/yolov8n.pt and SDK assets/models.json stay tracked.
+# The bundled models/scope/yolov8n.pt and SDK assets/models.json stay tracked.
 # Keep submodule worktrees and vendored SDK source visible to Git.
 
 # ---------------------------------------------------------

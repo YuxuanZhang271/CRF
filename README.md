@@ -23,14 +23,13 @@ For an existing `crf` environment, install the latest voice dependencies with:
 python -m pip install -r src/llm/requirements.txt
 ```
 
-### 2. Prepare the speech models
+### 2. Prepare the models
 
 ```powershell
-python -m streamingcommand.cli --config src/llm/settings.json doctor
-python -m streamingcommand.cli --config src/llm/settings.json download
+python src/tools/prepare_models.py --scope-source "C:\path\to\handoff\assets"
 ```
 
-Download the models once before starting the app; allow approximately 11.5 GB of storage. The app loads cached models and opens the server PC's microphone at startup, including in camera-only and simulated Flex modes. Voice task triggering starts off. See [voice setup](src/llm/README.md) for GPU dependencies, model settings, and microphone configuration.
+Use the handoff `assets` directory when staging Gastro28 weights on a new PC. If the required Gastro28 files are already in `models/scope/`, omit `--scope-source`. Preparation verifies the vision checkpoints and downloads the pinned ASR, LLM, language, VAD, and optional clarification-speech resources under `models/llm/`; allow about 12 GB of storage. Run it before starting the app. The app opens the server PC's microphone at startup, including in camera-only and simulated Flex modes. Voice task triggering starts off. See [voice setup](src/llm/README.md) for GPU dependencies, model settings, and microphone configuration.
 
 ### 3. Build the Flex driver
 
@@ -123,7 +122,7 @@ Full mode requires these local files under `models/scope/` (already installed on
 | `YOLO26m_CausalMSTCN_fold0.pt` | `assets/temporal_checkpoints/Gastro28/YOLO26m_CausalMSTCN_fold0.pt` |
 | `YOLO26m_TeCNO_fold0.pt` (optional alternative) | `assets/temporal_checkpoints/Gastro28/YOLO26m_TeCNO_fold0.pt` |
 
-Copy and rename the paired weights as shown when setting up another PC. Model files are ignored by Git. The segmentation weights must match the temporal checkpoint; unrelated 28-class models cannot be substituted. Use `--surgical-model PATH` and `--temporal-model PATH` for other local locations. Missing or incompatible models produce dashboard errors while camera preview remains available; switch back to Test mode to resume the bundled detector. There are no model downloads during operation.
+Use the preparation command in [setup](#2-prepare-the-models) to copy and verify the paired Gastro28 weights on another PC. Downloaded model files are ignored by Git; the bundled Test-mode detector is tracked at `models/scope/yolov8n.pt`. The segmentation weights must match the temporal checkpoint; unrelated 28-class models cannot be substituted. Use `--surgical-model PATH` and `--temporal-model PATH` for other local locations. Missing or incompatible models produce dashboard errors while camera preview remains available; switch back to Test mode to resume the bundled detector. Vision models are not downloaded during operation.
 
 Custom **test** detectors need matching class labels in `src/scope/yolo.py`. During operation, set arm/Flex speed and motion limits in the dashboard and click **APPLY**.
 
@@ -269,9 +268,9 @@ To replay without starting cameras or robot connections:
 
 ```powershell
 conda activate crf
-python src/recording_web.py
+python src/recording/server.py
 # Or show one session:
-python src/recording_web.py recordings/SESSION_ID --port 8081
+python src/recording/server.py recordings/SESSION_ID --port 8081
 ```
 
 Open [the standalone viewer](http://127.0.0.1:8081/viewer). Use **REFRESH** to reload the session list.
@@ -279,9 +278,9 @@ Open [the standalone viewer](http://127.0.0.1:8081/viewer). Use **REFRESH** to r
 For desktop playback or plot export:
 
 ```powershell
-python src/recording_viewer.py recordings/SESSION_ID
-python src/recording_viewer.py recordings/SESSION_ID --output activity.png
-python src/recording_viewer.py recordings/SESSION_ID --summary
+python src/recording/viewer.py recordings/SESSION_ID
+python src/recording/viewer.py recordings/SESSION_ID --output activity.png
+python src/recording/viewer.py recordings/SESSION_ID --summary
 ```
 
 ## Troubleshooting
@@ -292,7 +291,7 @@ python src/recording_viewer.py recordings/SESSION_ID --summary
 | Launcher asks for the environment | Run `conda activate crf` in the same terminal. |
 | Driver already running | End the previous control session before relaunching. |
 | Camera unavailable | Check the connection and camera index; try camera-only mode. |
-| Speech models unavailable | Run the model `doctor` and `download` commands in [setup](#2-prepare-the-speech-models). |
+| Speech models unavailable | Run `python src/tools/prepare_models.py --skip-scope` to verify/download voice models. |
 | Task refused or controls locked | Read the console, check device readiness, calibration and RCM requirements, exit Freedrive, then INTERRUPT before retrying. |
 
 The console shows device and task messages. Each app run also saves warnings, errors, and tracebacks to `logs/`, independently of recording.

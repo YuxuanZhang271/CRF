@@ -16,7 +16,7 @@ CRF names this file `models/scope/gastro28_yolo26m_seg.pt`. Both temporal files
 retain their original filenames under `models/scope/`. Model files are local,
 ignored assets; none is downloaded during a control session.
 
-The supplied handoff package contains no separate license or clinical tip
-content. This integration retains the supplied source attribution and does not
-introduce a new license for those materials. It does not modify Ultralytics or
-the vendored speech SDK.
+The bundled Test-mode detector is tracked at `models/scope/yolov8n.pt`. The
+supplied handoff package contains no separate license or clinical tip content.
+This integration retains the supplied source attribution and does not introduce
+a new license for those materials. It does not modify Ultralytics.

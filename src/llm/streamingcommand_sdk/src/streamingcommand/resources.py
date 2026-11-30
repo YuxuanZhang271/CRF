@@ -30,9 +30,13 @@ def _snapshot_root(path, filename):
 class ModelStore:
     def __init__(self, cache_dir=None, *, offline=False):
         """Read the bundled model manifest and record the cache root and offline policy."""
-        root = Path(cache_dir or os.environ.get("STREAMINGCOMMAND_CACHE") or CACHE).expanduser().absolute()
+        root = Path(cache_dir or os.environ.get("STREAMINGCOMMAND_CACHE") or CACHE).expanduser().resolve()
         self.root = root / "models"
         self._hub_override = root / "hub" if cache_dir or os.environ.get("STREAMINGCOMMAND_CACHE") else None
+        if cache_dir:
+            # Keep direct Hugging Face downloads (for optional workers such as
+            # clarification speech) alongside resources resolved by this store.
+            os.environ["HF_HUB_CACHE"] = str(self._hub_override)
         self.offline = offline
         self.manifest = json.loads((ASSETS / "models.json").read_text(encoding="utf-8"))
         self._sources = {}

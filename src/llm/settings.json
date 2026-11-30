@@ -1,4 +1,5 @@
 {
+  "cache_dir": "../../models/llm",
   "parallel_start": true,
   "asr": {
     "num_workers": 4,

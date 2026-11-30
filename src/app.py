@@ -33,20 +33,20 @@ from flex_endo_robo.ur5_rtde_server import TCP_HOST, TCP_PORT, UR5_IP, open_rela
 from scope.camera import CAMERA_INDEX, CameraFeed
 from scope.yolo import MODEL_PATH
 from scope.catalog import SURGICAL_MODEL_PATH, TEMPORAL_MODEL_PATH, TIPS_PATH, category_metadata
-from status import COMMAND_NAMES, RECORDINGS_DIR, Recorder, Status, app_state
-from keyboard_listener import KeyboardListener
-from tasks import (
+from runtime.status import COMMAND_NAMES, RECORDINGS_DIR, Recorder, Status, app_state
+from runtime.keyboard_listener import KeyboardListener
+from runtime.tasks import (
     ARM_INTERRUPT_CONFIRM_TIMEOUT_S, FLEX_STOP_CONFIRM_TIMEOUT_S,
     TASK_NAMES, TaskCoordinator, TaskExecutor, TaskState,
 )
 from llm import LLMService
-from recording_web import RecordingArchive, serve_recording
-from diagnostics import DiagnosticLog, RunLog
-from performance import PerformanceMonitor
+from recording.server import RecordingArchive, serve_recording
+from runtime.diagnostics import DiagnosticLog, RunLog
+from runtime.performance import PerformanceMonitor
 
 log = logging.getLogger("WindowsApp")
 DASHBOARD_CONFIRM_TIMEOUT_S = 10.0
-STATIC_DIR = Path(__file__).with_name("static")
+STATIC_DIR = Path(__file__).with_name("ui")
 STATIC_ROUTES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/live": ("live.html", "text/html; charset=utf-8"),

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only browser replay. python src/recording_web.py [recordings/session] --port 8081"""
+"""Read-only browser replay. python src/recording/server.py [recordings/session] --port 8081"""
 
 import argparse
 from bisect import bisect_right
@@ -10,14 +10,19 @@ import json
 import io
 import math
 from pathlib import Path
+import sys
 import threading
 import wave
 from urllib.parse import parse_qs, urlsplit
 
-from recording_viewer import RecordingData, event_label
-from status import RECORDINGS_DIR
+SRC_DIR = Path(__file__).resolve().parents[1]
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
 
-STATIC = Path(__file__).with_name('static')
+from recording.viewer import RecordingData, event_label
+from runtime.status import RECORDINGS_DIR
+
+STATIC = SRC_DIR / 'ui'
 
 
 class RecordingArchive:

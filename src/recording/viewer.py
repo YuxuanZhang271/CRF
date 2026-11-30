@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Inspect JSONL/MJPEG recordings offline or monitor a running recording.
 
-python src/recording_viewer.py recordings/<session> --start 300
-python src/recording_viewer.py recordings --live
-python src/recording_viewer.py recordings/<session> --output activity.png
+python src/recording/viewer.py recordings/<session> --start 300
+python src/recording/viewer.py recordings --live
+python src/recording/viewer.py recordings/<session> --output activity.png
 
 Only recording files are read. No camera, motor, RTDE or control app is opened.
 """
@@ -13,8 +13,13 @@ import json
 import math
 from collections import Counter, deque
 from pathlib import Path
+import sys
 
-from status import RECORDINGS_DIR
+SRC_DIR = Path(__file__).resolve().parents[1]
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+from runtime.status import RECORDINGS_DIR
 
 
 VIEWER_COLORS = {
