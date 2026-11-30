@@ -764,6 +764,9 @@ function renderState(s) {
   if (taskZoom) stopZoom();
   categoryButtons.forEach(button => { button.disabled = currentTask?.id === 16; });
   document.getElementById('perception-toggle').disabled = currentTask?.id === 16 || taskPending || s.stopping || s.interrupting || document.getElementById('perception-toggle').dataset.pending === 'true';
+  const flowToggle = document.getElementById('flow-toggle');
+  flowToggle.disabled = currentTask?.id === 16 || taskPending || s.stopping || s.interrupting ||
+    flowToggle.dataset.pending === 'true';
 }
 
 function setActivity(button, state) {
@@ -970,10 +973,12 @@ let categoryPending = 0;
 let categorySignature = '';
 let perceptionMode = 'test';
 const perceptionToggle = document.getElementById('perception-toggle');
+const flowToggle = document.getElementById('flow-toggle');
 perceptionToggle.addEventListener('click', () => {
   if (perceptionToggle.disabled) return;
   categoryPending++;
   perceptionToggle.dataset.pending = 'true';
+  flowToggle.dataset.pending = 'true';
   perceptionToggle.disabled = true;
   categoryRequest = categoryRequest.then(async () => {
     try {
@@ -990,7 +995,37 @@ perceptionToggle.addEventListener('click', () => {
     } finally {
       categoryPending--;
       delete perceptionToggle.dataset.pending;
-      perceptionToggle.disabled = currentTask?.id === 16 || taskPending || stopping;
+      if (categoryPending === 0) delete flowToggle.dataset.pending;
+      perceptionToggle.disabled = currentTask?.id === 16 || taskPending || categoryPending > 0 || stopping;
+      flowToggle.disabled = currentTask?.id === 16 || taskPending || categoryPending > 0 || stopping ||
+        flowToggle.dataset.pending === 'true';
+    }
+  });
+});
+
+flowToggle.addEventListener('click', () => {
+  if (flowToggle.disabled) return;
+  const enabled = flowToggle.getAttribute('aria-pressed') !== 'true';
+  categoryPending++;
+  flowToggle.dataset.pending = 'true';
+  flowToggle.disabled = true;
+  categoryRequest = categoryRequest.then(async () => {
+    try {
+      const response = await fetch('/api/camera/flow', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({enabled, revision: viewRevision}),
+        signal: AbortSignal.timeout(3000)
+      });
+      const camera = await response.json();
+      if (!response.ok) throw new Error(camera.error || 'Could not change flow refinement');
+      renderCamera(camera);
+    } catch (error) {
+      writeOutput('YOLO', error.message, 'error');
+    } finally {
+      categoryPending--;
+      if (categoryPending === 0) delete flowToggle.dataset.pending;
+      flowToggle.disabled = currentTask?.id === 16 || taskPending || categoryPending > 0 || stopping;
+      perceptionToggle.disabled = currentTask?.id === 16 || taskPending || categoryPending > 0 || stopping;
     }
   });
 });
@@ -998,10 +1033,15 @@ perceptionToggle.addEventListener('click', () => {
 function renderPerception(camera) {
   perceptionMode = camera.mode || 'test';
   const full = perceptionMode === 'full';
+  const flowEnabled = camera.flow_enabled !== false;
   document.getElementById('category-options').dataset.mode = perceptionMode;
   perceptionToggle.setAttribute('aria-pressed', String(!full));
   perceptionToggle.disabled = currentTask?.id === 16 || taskPending || categoryPending > 0 || stopping;
   perceptionToggle.title = full ? 'Switch to test bounding-box detection' : 'Switch to full surgical segmentation and stage recognition';
+  flowToggle.setAttribute('aria-pressed', String(flowEnabled));
+  flowToggle.disabled = currentTask?.id === 16 || taskPending || categoryPending > 0 || stopping ||
+    flowToggle.dataset.pending === 'true';
+  flowToggle.title = flowEnabled ? 'Disable optical-flow refinement' : 'Enable optical-flow refinement';
   document.getElementById('perception-mode-label').textContent =
     `${full ? 'Full · masks' : 'Test · boxes'}${camera.vision_status === 'loading' ? ' · Loading…' : camera.vision_status === 'error' ? ' · Unavailable' : ''}`;
   renderSurgicalStage(camera);
@@ -1040,6 +1080,9 @@ cameraImage.addEventListener('load', () => {
 
 function changeCategory(id) {
   categoryPending++;
+  flowToggle.dataset.pending = 'true';
+  flowToggle.disabled = true;
+  perceptionToggle.disabled = true;
   categoryRequest = categoryRequest.then(async () => {
     try {
       const response = await fetch('/api/camera/category', {
@@ -1054,6 +1097,11 @@ function changeCategory(id) {
       writeOutput('YOLO', error.message, 'error');
     } finally {
       categoryPending--;
+      if (categoryPending === 0) delete flowToggle.dataset.pending;
+      perceptionToggle.disabled = currentTask?.id === 16 || taskPending || categoryPending > 0 || stopping ||
+        perceptionToggle.dataset.pending === 'true';
+      flowToggle.disabled = currentTask?.id === 16 || taskPending || categoryPending > 0 || stopping ||
+        flowToggle.dataset.pending === 'true';
     }
   });
 }

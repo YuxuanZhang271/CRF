@@ -23,6 +23,9 @@ body{display:grid;grid-template-rows:auto minmax(0,1fr);gap:8px;height:100dvh;pa
 #theme-toggle[aria-pressed="true"]:hover{background:var(--hi-hover)}
 #perception-toggle{flex:none;white-space:nowrap}
 #perception-toggle[aria-pressed="true"]{background:var(--hi);color:var(--on-hi)}
+#flow-toggle[aria-pressed="true"]{background:var(--ok-fill);color:var(--on-ok);border-color:var(--ok)}
+.yolo-actions{display:flex;align-items:center;gap:6px;margin-left:auto}
+.yolo-actions button{flex:none;white-space:nowrap}
 .workspace{position:relative;display:grid;min-height:0;gap:14px;
   grid-template-areas:"controls scope categories";
   grid-template-columns:minmax(0,1fr) minmax(0,2fr) minmax(0,1fr);

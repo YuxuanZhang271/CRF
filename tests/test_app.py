@@ -160,13 +160,24 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(self.request('POST', '/api/camera/category', '{"category":0}')[0], 400)
             self.assertEqual(self.request('POST', '/api/camera/category', '{"category":10,"revision":0}')[0], 409)
             self.assertEqual(self.request('POST', '/api/camera/category', '{"category":10,"revision":1}')[0], 200)
+            self.assertEqual(self.request('POST', '/api/camera/flow', '{"enabled":"false"}')[0], 400)
+            self.assertEqual(self.request('POST', '/api/camera/flow',
+                                          '{"enabled":false,"revision":1}')[0], 409)
+            status, _, body = self.request('POST', '/api/camera/flow',
+                                           '{"enabled":false,"revision":2}')
+            self.assertEqual(status, 200)
+            self.assertFalse(json.loads(body)['flow_enabled'])
+            self.assertEqual(json.loads(body)['revision'], 3)
             self.server.tasks.select(16)
             self.assertEqual(self.request('POST', '/api/camera/mode', '{"mode":"test"}')[0], 409)
+            self.assertEqual(self.request('POST', '/api/camera/flow',
+                                          '{"enabled":true,"revision":3}')[0], 409)
             self.assertEqual(camera.status()['mode'], 'full')
             self.server.tasks.select(0)
             self.assertEqual(self.request('POST', '/api/camera/mode', '{"mode":"bad"}')[0], 400)
             self.assertEqual(self.request('POST', '/api/camera/mode', '{"mode":"test"}')[0], 200)
             self.assertEqual(camera.status()['stage']['status'], 'inactive')
+            self.assertFalse(camera.status()['flow_enabled'])
 
     def test_task_selection_switching_and_interrupt_clear_held_inputs(self):
         self.server.node._key_state['arm_up'] = True

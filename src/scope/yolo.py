@@ -89,7 +89,8 @@ def select_target(detections, category, shape):
                  key=lambda item: item.confidence, default=None)
 
 
-def draw_detections(frame, detections, category, *, categories=None, colors=None, segmentation=False):
+def draw_detections(frame, detections, category, *, categories=None, colors=None,
+                    segmentation=False, segmentation_masks=None):
     """Draw all visible detections and return the strongest selected target."""
     font = cv2.FONT_HERSHEY_SIMPLEX
     categories = CATEGORIES if categories is None else categories
@@ -97,10 +98,39 @@ def draw_detections(frame, detections, category, *, categories=None, colors=None
     detections = [item for item in detections if category is None or item.class_id == category]
     if segmentation:
         overlay = frame.copy()
-        for item in detections:
-            if len(item.polygon) >= 3:
-                cv2.fillPoly(overlay, [np.asarray(item.polygon, dtype=np.int32)], colors[item.class_id])
+        refined_contours = []
+        if segmentation_masks is None:
+            for item in detections:
+                if len(item.polygon) >= 3:
+                    cv2.fillPoly(overlay, [np.asarray(item.polygon, dtype=np.int32)],
+                                 colors[item.class_id])
+        else:
+            height, width = frame.shape[:2]
+            for class_id, mask in segmentation_masks.items():
+                if category is not None and class_id != category:
+                    continue
+                mask = mask.astype(np.uint8, copy=False)
+                mask_height, mask_width = mask.shape
+                contours, _ = cv2.findContours(
+                    mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
+                )
+                if (mask_height, mask_width) != (height, width):
+                    scale = np.asarray([width / mask_width, height / mask_height],
+                                       dtype=np.float32)
+                    contours = [
+                        np.rint(contour * scale).astype(np.int32)
+                        for contour in contours
+                    ]
+                    mask = cv2.resize(mask, (width, height), interpolation=cv2.INTER_NEAREST)
+                visible = mask > 0
+                if not np.any(visible):
+                    continue
+                color = colors[class_id]
+                overlay[visible] = color
+                refined_contours.append((contours, color))
         cv2.addWeighted(overlay, .35, frame, .65, 0, dst=frame)
+        for contours, color in refined_contours:
+            cv2.drawContours(frame, contours, -1, color, 2)
     for detection in detections:
         x1, y1, x2, y2 = detection.bounds
         color = colors[detection.class_id]
@@ -109,8 +139,9 @@ def draw_detections(frame, detections, category, *, categories=None, colors=None
         left = max(0, min(x1, frame.shape[1] - width - 8))
         top = max(0, y1 - height - baseline - 6)
         if segmentation:
-            if len(detection.polygon) >= 3:
-                cv2.polylines(frame, [np.asarray(detection.polygon, dtype=np.int32)], True, color, 2)
+            if segmentation_masks is None and len(detection.polygon) >= 3:
+                cv2.polylines(frame, [np.asarray(detection.polygon, dtype=np.int32)],
+                              True, color, 2)
         else:
             cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
         cv2.rectangle(frame, (left, top), (left + width + 8, top + height + baseline + 6), color, -1)

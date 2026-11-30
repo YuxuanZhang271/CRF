@@ -116,7 +116,8 @@ class Status:
                   'flex': {key: state.get('flex_hardware', {}).get(key)
                            for key in FLEX_CONFIG_FIELDS},
                   'camera': {key: camera[key] for key in
-                             ('category', 'revision', 'mode', 'mode_revision') if key in camera}}
+                             ('category', 'revision', 'mode', 'mode_revision', 'flow_enabled')
+                             if key in camera}}
         llm = getattr(self.server, 'llm', None)
         voice = llm.recording_snapshot() if llm is not None else None
         if llm is not None:

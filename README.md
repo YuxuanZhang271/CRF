@@ -80,6 +80,7 @@ python src/app.py --camera-only
 ```
 
 Use this for live preview, detections, recording, and digital zoom without connecting to the UR5 or Flex driver.
+Camera capture selects DirectShow on Windows, Video4Linux2 on Linux, and AVFoundation on macOS.
 
 ### End a session
 
@@ -112,7 +113,7 @@ For another camera or YOLO model in camera-only mode:
 python src/app.py --camera-only --camera-index 1 --model path/to/weights.pt --port-web 8081
 ```
 
-The dashboard starts in **Test mode**, using the bundled detector for **person, bottle, cup, banana, and chair**. Click **Test mode** beside **Light mode** to turn testing off and enter **Full mode**: Gastro28 surgical segmentation and temporal stage recognition. The current mode appears beside SCOPE. This perception setting is independent of the camera-only/Flex-only/full-system launch options.
+The dashboard starts in **Test mode**, using the bundled detector for **person, bottle, cup, banana, and chair**. When FLOW is enabled, test-mode boxes with YOLO confidence below **0.6** are flow-smoothed against recent same-class detections; boxes at or above 0.6 use their YOLO bounds unchanged. Missing YOLO detections are not carried into tracking. The **FLOW** button beside **16 · TRACKING** toggles refinement in either mode, starts enabled, and is locked while Task 16 is active. Click **Test mode** beside **Light mode** to turn testing off and enter **Full mode**: Gastro28 surgical segmentation and temporal stage recognition. The current mode appears beside SCOPE. This perception setting is independent of the camera-only/Flex-only/full-system launch options.
 
 Full mode requires these local files under `models/scope/` (already installed on the integration PC):
 
@@ -162,7 +163,7 @@ On desktop, each side panel takes one quarter of the available column width, lea
 
 Click **Surgical stage** to collapse or expand its card on the dashboard or separate live view. It starts expanded and can also be toggled with Enter or Space when the heading has keyboard focus. Recognition continues while the card is collapsed.
 
-Full mode segments the latest available frames as fast as inference allows. An independent stage worker samples the same raw camera stream at **1 Hz**, using its own segmentation pass and Causal MS-TCN temporal head. Confidence appears inside the model's top three stage boxes, with the current stage highlighted; a dash means no score was returned for that stage. Stage IDs and names are in the [development guide](docs/DEVELOPMENT.md#gastro28-perception).
+Full mode segments the latest available frames as fast as inference allows. When FLOW is enabled, displayed masks for classes whose highest YOLO confidence is below **0.6** use quality-gated optical-flow refinement and can briefly bridge detector dropouts. Classes at or above 0.6 use their current YOLO masks unchanged and are not flow-propagated through dropouts; tracking still uses current-frame YOLO detections only. An independent stage worker samples the same raw camera stream at **1 Hz**, using its own segmentation pass and Causal MS-TCN temporal head. Confidence appears inside the model's top three stage boxes, with the current stage highlighted; a dash means no score was returned for that stage. Stage IDs and names are in the [development guide](docs/DEVELOPMENT.md#gastro28-perception).
 
 Stages before the current recognized stage light up with full vertical timing segments; for example, recognizing stage 6 lights stages 1–5. The current stage's segment fills using **elapsed time / statistical duration**. The fixed durations for stages 1–7 are **40.8, 568.8, 101.4, 583.8, 490.2, 830.4, and 216.6 seconds**. The highlighted stage shows elapsed and statistical duration in seconds. Elapsed time resets when the recognized stage changes or temporal context resets; timing is hidden while recognition is stale. The fill caps at 100% while the elapsed timer continues. Earlier-stage highlights follow the current stage number and clear if recognition moves backward, becomes stale, or enters Test mode. Confidence scores remain the model's current predictions. These highlights and timing ratios do not verify surgical completion.
 

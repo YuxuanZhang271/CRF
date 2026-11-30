@@ -33,6 +33,7 @@ async function main() {
   const durations = [40.8, 568.8, 101.4, 583.8, 490.2, 830.4, 216.6];
   const phases = durations.map((duration_s, i) => ({id: i + 1, name: `Phase ${i + 1}`, duration_s}));
   context.camera = {mode: 'full', revision: 2, category: 10, ready: false, vision_status: 'ready',
+    flow_enabled: true,
     categories: Array.from({length: 27}, (_, i) => ({id: i + 1, label: `Surgical ${i + 1}`, color: '#abc'})),
     stage: {status: 'ready', phases, top3: [{id: 2, name: 'Phase 2', prob: .8}, {id: 4, name: 'Phase 4', prob: .1}],
       samples: 5, phase_elapsed_s: 120, history: [{id: 2}, {id: 2}, {id: 4}], tip: 'Unused tip'}};
@@ -93,18 +94,32 @@ async function main() {
   assert.deepEqual(requests[0].body, {mode: 'test', revision: 2});
   assert.equal(get('perception-toggle').disabled, true);
   complete({ok: true, json: async () => ({mode: 'test', revision: 3, category: null, ready: false,
+    flow_enabled: true,
     categories: [0, 39, 41, 46, 56].map(id => ({id, label: `Test ${id}`, color: '#fff'})),
     stage: {status: 'inactive', phases, top3: [], history: []}})});
   await vm.runInContext('categoryRequest', context);
   assert.equal(get('category-options').children.length, 5);
+  assert.equal(get('flow-toggle').attrs['aria-pressed'], 'true');
   assert.equal(get('stage-content').attrs['aria-disabled'], 'true');
   assert.equal(get('stage-status').hidden, false);
   assert.ok(get('stage-rail').children.every(row => row.dataset.passed === 'false'));
   assert.equal(get('stage-rail').children[0].children[0].children[1].children[0].style.height, '0%');
   vm.runInContext('renderCamera(camera)', context); // Late full-mode response must be ignored.
   assert.equal(get('category-options').children.length, 5);
-  vm.runInContext('currentTask = {id: 16}; renderPerception({mode: "test"})', context);
+  get('flow-toggle').listeners.click();
+  await new Promise(setImmediate);
+  assert.equal(requests[1].url, '/api/camera/flow');
+  assert.deepEqual(requests[1].body, {enabled: false, revision: 3});
+  assert.equal(get('flow-toggle').disabled, true);
+  complete({ok: true, json: async () => ({mode: 'test', revision: 4, category: null,
+    flow_enabled: false, ready: false,
+    categories: [0, 39, 41, 46, 56].map(id => ({id, label: `Test ${id}`, color: '#fff'})),
+    stage: {status: 'inactive', phases, top3: [], history: []}})});
+  await vm.runInContext('categoryRequest', context);
+  assert.equal(get('flow-toggle').attrs['aria-pressed'], 'false');
+  vm.runInContext('currentTask = {id: 16}; renderPerception({mode: "test", flow_enabled: false})', context);
   assert.equal(get('perception-toggle').disabled, true);
-  console.log('Stage-box confidence, statistical-duration rail, overrun, inactive stages and mode revisions passed.');
+  assert.equal(get('flow-toggle').disabled, true);
+  console.log('Perception modes, FLOW toggle, stage confidence and duration rail passed.');
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

@@ -13,7 +13,7 @@ Use the [README](../README.md) for setup, launching, controls, shortcuts, and ta
 | `src/flex_endo_robo/kinematics.py`, `ur5_endo_flex.urdf` | Kinematics and robot geometry; both are under `src/flex_endo_robo/`. |
 | `src/flex_endo_robo/flex_endo/` | Flex Python interface, native GTS driver, IPC, and PowerShell launcher. |
 | `src/scope/camera.py`, `src/scope/yolo.py` | Camera capture, inference, detector categories, and observations. |
-| `src/scope/catalog.py`, `surgical.py`, `temporal.py` | Mode metadata, Gastro28 masks, paired temporal model and independent stage inference. |
+| `src/scope/catalog.py`, `surgical.py`, `flow.py`, `temporal.py` | Mode metadata, Gastro28 masks, temporal mask refinement, paired temporal model and independent stage inference. |
 | `src/tasks.py` | Task IDs, shared state, execution, stop confirmation, and HTTP/voice task coordination. |
 | `src/llm/` | Voice service, task mapping, fast Stop detection, dependency pins, and settings. |
 | `src/llm/streamingcommand_sdk/` | Vendored speech SDK, CLI, examples, licenses, and model provenance. |
@@ -31,7 +31,7 @@ Run `python src/app.py --help` for all options. Direct Python launches using Fle
 
 | Python option | Default | Purpose |
 | --- | --- | --- |
-| `--camera-index` | `0` | DirectShow camera device index. |
+| `--camera-index` | `0` | Camera device index; the capture backend is selected for the current platform. |
 | `--model` | `src/scope/yolov8n.pt` | YOLO weights. |
 | `--surgical-model` | `models/scope/gastro28_yolo26m_seg.pt` | Paired Gastro28 segmentation weights for Full perception mode. |
 | `--temporal-model` | `models/scope/YOLO26m_CausalMSTCN_fold0.pt` | Online Causal MS-TCN checkpoint; the paired TeCNO checkpoint is also supported. |
@@ -77,10 +77,39 @@ surgical names, while unsupported names are rejected in the current mode.
 
 Three independent workers own capture, primary inference, and stage inference.
 Each inference worker consumes the latest raw frame rather than a queue. Test
-inference retains the existing YOLO boxes. Full inference uses all Gastro28
-classes at 512px, stores polygons in original frame coordinates, and filters only
-drawing and target selection. Mask overlays and tracking observations retain
-their capture timestamps and expire after 0.5 seconds.
+inference retains current YOLO classes and confidences, with matched box bounds
+stabilized by flow. Full inference uses all Gastro28 classes at 512px, stores
+polygons in original frame coordinates, and filters only drawing and target
+selection. Overlays and tracking observations retain their capture timestamps
+and expire after 0.5 seconds.
+
+When FLOW is enabled, full-mode display masks are refined by `TemporalMaskRefiner`
+on the primary inference worker. It estimates bidirectional Farneback flow at a
+maximum 512px side, rejects inconsistent correspondences, and adds warped mask
+pixels only near a current YOLO mask when the masks agree, and only when the
+class's highest current confidence is below 0.6. At or above 0.6, its YOLO mask
+is displayed unchanged and isn't carried through a detector dropout. A low-
+confidence missing class can be carried for at most two inference samples,
+subject to flow-support and area-ratio gates; contexts reset on mode changes,
+shape changes, flow-estimation failures, or capture gaps over 0.5 seconds.
+Refinement is display-only: YOLO detections remain the source for labels,
+tracking observations, and target selection. The stage worker continues to
+receive the unmodified capture frame.
+
+When FLOW is enabled in Test mode, `TemporalBoxRefiner` matches same-class
+current detections against flow-warped prior boxes. For detections below 0.6
+confidence, it blends 35% flow-warped bounds with 65% current YOLO bounds;
+detections at or above 0.6 retain their YOLO bounds unchanged. It never emits a
+box without a current YOLO detection, so tracking still requires a fresh
+detection. The worker resets this context when the selected category or
+perception mode changes.
+
+FLOW defaults to enabled. `POST /api/camera/flow` accepts `enabled` and the
+current camera `revision`; changes are rejected while Task 16 is active or the
+app is stopping. A change increments the camera revision and clears stale
+overlays/observations. The UI toggle is beside the tracking button and is locked
+while tracking. Recordings include the setting in camera state/configuration,
+frame events, and `flow_refinement` events.
 
 The stage worker loads its own YOLO and temporal head only in Full mode. It
 samples at most once per capture second, uses the same unmodified BGR frame,

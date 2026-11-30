@@ -279,22 +279,30 @@ class _Handler(BaseHTTPRequestHandler):
                 self.server.tasks.update(zoom=float(zoom))
             return self._json({'ok': True, 'zoom': float(zoom)})
 
-        if self.path in ('/api/camera/category', '/api/camera/mode'):
+        if self.path in ('/api/camera/category', '/api/camera/mode', '/api/camera/flow'):
             switching = self.path == '/api/camera/mode'
-            if not switching and 'category' not in body:
+            flow_change = self.path == '/api/camera/flow'
+            if not switching and not flow_change and 'category' not in body:
                 return self._json({'error': 'Expected a category ID or null'}, 400)
+            if flow_change and type(body.get('enabled')) is not bool:
+                return self._json({'error': 'Expected enabled to be true or false.'}, 400)
             try:
                 with self.server.node.control_lock:
                     if self.server.tasks.snapshot()['id'] == 16:
-                        return self._json({'error': 'Use INTERRUPT before changing the tracked category or perception mode.'}, 409)
+                        return self._json({'error': 'Use INTERRUPT before changing the tracked category, flow refinement, or perception mode.'}, 409)
                     if self.server.stopping or self.server.interrupting:
-                        return self._json({'error': 'Wait for stopping to finish before changing perception.'}, 409)
+                        return self._json({'error': 'Wait for stopping to finish before changing camera perception settings.'}, 409)
                     prior = self.server.camera.status()['revision']
                     if 'revision' in body and (type(body['revision']) is not int or body['revision'] != prior):
                         return self._json({'error': 'Camera selection changed. Retry with the current state.'}, 409)
-                    state = (self.server.camera.select_mode(body.get('mode')) if switching
-                             else self.server.camera.select_category(body['category']))
-                    if (self.server.node.flex and self.server.node.flex.task_direction is None
+                    if flow_change:
+                        state = self.server.camera.select_flow(body['enabled'])
+                    elif switching:
+                        state = self.server.camera.select_mode(body.get('mode'))
+                    else:
+                        state = self.server.camera.select_category(body['category'])
+                    if (not flow_change and self.server.node.flex
+                            and self.server.node.flex.task_direction is None
                             and state['revision'] != prior):
                         self.server.node.stop_camera_tracking()
             except ValueError as error:
@@ -556,7 +564,8 @@ def _run_app():
     ap.add_argument('--jog-speed-scale', type=float, default=DEFAULT_JOG_SPEED_SCALE,
                     choices=JOG_SPEED_SCALES,
                     help='Manual arm speed factor relative to the speed limits (10 uses the full limit)')
-    ap.add_argument('--camera-index', type=int, default=CAMERA_INDEX, help='DirectShow camera index')
+    ap.add_argument('--camera-index', type=int, default=CAMERA_INDEX,
+                    help='Camera device index for the current platform')
     ap.add_argument('--camera-roll-offset-deg', type=float, default=0.0,
                     help='Measured optical roll relative to the modeled Flex camera, about its forward axis')
     ap.add_argument('--model', type=Path, default=MODEL_PATH, help='Path to YOLO weights')

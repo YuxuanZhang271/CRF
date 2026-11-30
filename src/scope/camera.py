@@ -2,6 +2,7 @@
 
 import logging
 import json
+import sys
 import threading
 import time
 from contextlib import ExitStack
@@ -9,6 +10,7 @@ from contextlib import ExitStack
 import cv2
 
 from .yolo import MODEL_PATH, Detector, Observation, draw_detections, select_target, target_error
+from .flow import TemporalBoxRefiner
 from .catalog import (SURGICAL_MODEL_PATH, TEMPORAL_MODEL_PATH, TIPS_PATH,
                       PHASE_NAMES, PHASE_DURATIONS_S, categories_for, colors_for, category_metadata)
 from .surgical import SurgicalDetector, load_phase
@@ -24,16 +26,29 @@ DETECTION_MAX_AGE_S = 0.5
 log = logging.getLogger("ScopeCamera")
 
 
+def _camera_backend(platform_name=None):
+    """Return the native OpenCV capture backend for the current platform."""
+    platform_name = sys.platform if platform_name is None else platform_name
+    if platform_name == "win32":
+        return cv2.CAP_DSHOW, "DirectShow"
+    if platform_name.startswith("linux"):
+        return cv2.CAP_V4L2, "Video4Linux2"
+    if platform_name == "darwin":
+        return cv2.CAP_AVFOUNDATION, "AVFoundation"
+    return cv2.CAP_ANY, "automatic"
+
+
 def open_camera(index):
-    capture = cv2.VideoCapture(index, cv2.CAP_DSHOW)
+    backend, backend_name = _camera_backend()
+    capture = cv2.VideoCapture(index, backend)
     if not capture.isOpened():
         capture.release()
-        raise RuntimeError(f"Could not open camera {index} (DirectShow)")
+        raise RuntimeError(f"Could not open camera {index} ({backend_name})")
     capture.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*FOURCC))
     capture.set(cv2.CAP_PROP_FRAME_WIDTH, TARGET_WIDTH)
     capture.set(cv2.CAP_PROP_FRAME_HEIGHT, TARGET_HEIGHT)
     capture.set(cv2.CAP_PROP_FPS, TARGET_FPS)
-    log.info("Camera %d opened at %.0fx%.0f, %.1f FPS", index,
+    log.info("Camera %d opened with %s at %.0fx%.0f, %.1f FPS", index, backend_name,
              capture.get(cv2.CAP_PROP_FRAME_WIDTH), capture.get(cv2.CAP_PROP_FRAME_HEIGHT),
              capture.get(cv2.CAP_PROP_FPS))
     return capture
@@ -49,6 +64,7 @@ class CameraFeed:
         self.temporal_model = temporal_model
         self._mode = "test"
         self._mode_revision = 0
+        self._flow_enabled = True
         self._vision_state = "loading"
         self._stage = {"status": "inactive", "top3": [], "samples": 0,
                        "captured_at": None, "history": [], "error": None}
@@ -134,6 +150,21 @@ class CameraFeed:
                 self._condition.notify_all()
             return self._status()
 
+    def select_flow(self, enabled):
+        if type(enabled) is not bool:
+            raise ValueError("Flow refinement setting must be true or false.")
+        with self._condition:
+            changed = enabled != self._flow_enabled
+            if changed:
+                self._flow_enabled = enabled
+                self._revision += 1
+                self._latest = self._raw = self._observation = self._detections = None
+                self._condition.notify_all()
+            state = self._status()
+        if changed and self.recorder is not None:
+            self.recorder.event("flow_refinement", state)
+        return state
+
     def status(self):
         with self._condition:
             return self._status()
@@ -184,6 +215,7 @@ class CameraFeed:
                      tips_error=self._tips_error)
         return {"category": self._category, "revision": self._revision,
                 "mode": self._mode, "mode_revision": self._mode_revision,
+                "flow_enabled": self._flow_enabled,
                 "categories": category_metadata(self._mode), "vision_status": self._vision_state,
                 "stage": stage,
                 "ready": self._latest is not None, "error": self._error,
@@ -225,6 +257,7 @@ class CameraFeed:
                 if self._closed:
                     return
                 category, revision, mode = self._category, self._revision, self._mode
+                flow_enabled = self._flow_enabled
             ok, frame = capture.read()
             captured_at = time.monotonic()
             if not ok:
@@ -238,9 +271,12 @@ class CameraFeed:
                 self._condition.notify_all()
             detections = (cached[2] if cached and cached[0] == revision
                           and captured_at - cached[1] <= DETECTION_MAX_AGE_S else [])
+            segmentation_masks = (cached[3] if cached and cached[0] == revision
+                                  and captured_at - cached[1] <= DETECTION_MAX_AGE_S else None)
             preview = frame.copy()  # Inference retains the unmodified capture frame.
             draw_detections(preview, detections, category, categories=categories_for(mode),
-                            colors=colors_for(mode), segmentation=mode == "full")
+                            colors=colors_for(mode), segmentation=mode == "full",
+                            segmentation_masks=segmentation_masks)
             ok, encoded = cv2.imencode(".jpg", preview, [cv2.IMWRITE_JPEG_QUALITY, 85])
             if not ok:
                 raise RuntimeError("Could not encode the camera frame as JPEG")
@@ -263,12 +299,14 @@ class CameraFeed:
                 self.recorder.event('camera_frame', {
                     'frame': frame_id, 'captured_at': captured_at,
                     'revision': revision, 'category': category, 'mode': mode,
+                    'flow_enabled': flow_enabled,
                     'width': frame.shape[1], 'height': frame.shape[0],
-                    'overlay_captured_at': cached[1] if detections else None,
+                    'overlay_captured_at': cached[1] if detections or segmentation_masks else None,
                 }, jpeg=jpeg, raw_jpeg=raw_jpeg)
 
     def _run_detection(self):
         detector, epoch, previous_id = None, -1, 0
+        box_refiner, box_refiner_category = None, None
         while True:
             with self._condition:
                 self._condition.wait_for(lambda: self._closed or self._error or
@@ -278,12 +316,15 @@ class CameraFeed:
                     return
                 changed = epoch != self._mode_revision
                 mode, epoch = self._mode, self._mode_revision
+                flow_enabled = self._flow_enabled
                 raw = self._raw
             try:
                 if changed:
                     detector = None  # Release the previous model on its owning worker.
                     detector = (SurgicalDetector(self.surgical_model) if mode == "full"
                                 else Detector(self.model_path))
+                    box_refiner = TemporalBoxRefiner() if mode == "test" else None
+                    box_refiner_category = None
                     with self._condition:
                         if epoch == self._mode_revision:
                             self._vision_state = "ready"
@@ -291,7 +332,24 @@ class CameraFeed:
                     continue
                 frame_id, captured_at, revision, category, frame = raw
                 previous_id = frame_id
-                detections = detector.detect(frame, category)
+                if mode == "full":
+                    detections = detector.detect(
+                        frame, category, captured_at=captured_at, flow_enabled=flow_enabled
+                    )
+                    segmentation_masks = getattr(detector, "segmentation_masks", None)
+                else:
+                    detections = detector.detect(frame, category)
+                    if box_refiner is not None:
+                        if category != box_refiner_category:
+                            box_refiner.reset()
+                            box_refiner_category = category
+                        if flow_enabled:
+                            detections = box_refiner.refine(
+                                frame, detections, captured_at=captured_at
+                            )
+                        else:
+                            box_refiner.reset()
+                    segmentation_masks = None
                 target = select_target(detections, category, frame.shape)
                 dx, dy, centered = target_error(target, frame.shape)
                 height, width = frame.shape[:2]
@@ -303,10 +361,11 @@ class CameraFeed:
                         frame_id, captured_at, revision, category, width, height,
                         target is not None, centered, dx, dy)
                     observation = self._observation
-                    self._detections = (revision, captured_at, detections)
+                    self._detections = (revision, captured_at, detections, segmentation_masks)
                     self._condition.notify_all()
                 if self.recorder is not None:
                     self.recorder.event('yolo', {'mode': mode, 'observation': observation,
+                                                 'flow_enabled': flow_enabled,
                                                  'detections': detections, 'target': target})
             except Exception as error:
                 log.exception("SCOPE inference failed; camera preview remains available")
