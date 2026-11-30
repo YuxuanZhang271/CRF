@@ -49,6 +49,11 @@ class DecodeGraph:
         for target,source in zip(self.cache.layers,prefill.layers):
             target.keys[:,:,:length].copy_(source.keys)
             target.values[:,:,:length].copy_(source.values)
+            # Recent StaticLayer versions index writes through their own
+            # counter instead of the model's cache_position.
+            cache_length = getattr(target, 'cumulative_length', None)
+            if torch.is_tensor(cache_length):
+                cache_length.fill_(length)
         self.token.copy_(first_token.reshape(1,1));self.position.fill_(length)
         self.delta.copy_(delta)
 

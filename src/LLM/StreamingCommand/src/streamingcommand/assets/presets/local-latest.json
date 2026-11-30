@@ -53,6 +53,10 @@
     }
   },
   "models": {
+    "acoustic-stop": {
+      "source": "local",
+      "path": "/home/zihan/data/code/PhonoCommandDialogue/StopKWSExperiment/zipformer_stop_v5/start_tail_v1"
+    },
     "asr": {
       "source": "local",
       "path": "/home/zihan/data/code/PhonoCommandDialogue/WhisperHotword/results/model_data_diagnostic_v15_gpu1_20261016/candidate_model"

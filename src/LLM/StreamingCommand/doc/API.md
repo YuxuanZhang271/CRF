@@ -5,6 +5,7 @@
 | 用系统默认麦克风实时识别 | [麦克风识别](#麦克风识别) |
 | 识别已有录音，或直接解析一句文字 | [录音与文字](#录音与文字) |
 | 从结果里取出转写或命令 | [识别事件](#识别事件) |
+| 保存识别事件和单端录音以供复盘 | [识别归档](#识别归档) |
 | 选择 Hugging Face 或本地模型 | [指定模型来源](#指定模型来源) |
 | 修改模型能识别的动作、目标和方向 | [更换候选](#更换候选) |
 | 查模型下载到哪里，或切到离线 | [缓存和离线使用](#缓存和离线使用) |
@@ -59,45 +60,80 @@ if __name__ == "__main__":
 | `command.feedback` | 读取 [澄清回答](#逐块输入音频) 的处理结果。 |
 | `session.started`、`session.completed` | 识别开始和输入正常结束时的生命周期事件。 |
 
+启用命令解析时，`command.acoustic_stop` 默认开启。CPU 直接从 PCM 匹配英文 `stop` 和粤语「停」，首次命中即优先发出 `command.final`，其中 `source=acoustic_stop`、`slots.I=stop`、`execute=true`。`audio_end_ms` 是触发帧在输入中的结束位置，`interrupted_through_segment_id` 标明已经失效的片段范围。应用如果另有动作队列，收到此事件应立即处理停止并清除该范围内的待执行动作。
+
+发布配置使用 Zipformer。旧版 `template` 模式需要通过 `command.acoustic_stop_templates` 指定外部模板文件。每种停止词使用两条声音参考，比较一段发音的频谱和相对能量变化。`acoustic_match.distance` 是两条参考中较大的归一化距离，触发时至多为 1。
+
+安装 `streamingcommand[zipformer-stop]` 后，可设置 `command.acoustic_stop_backend="zipformer"`。发布配置使用 `timing-blend-25`。SDK 按 `models.acoustic-stop` 查找模型，校验大小和 SHA-256 后加载到 CPU。每次录音使用独立的流式缓存。输入为 16 kHz 单声道 PCM16，每 20 ms 接收一次，Zipformer 每 160 ms 输出一次分数。英文 `stop` 阈值为 0.35，中文「停」为 0.95。此模式的事件包含 `acoustic_stop_backend="zipformer"` 与 `acoustic_match` 中的标签、分数、阈值和模型 ID。模型提供触发时刻，事件不填写估计的起音时间。
+
+声音急停会丢弃包里的旧命令请求和晚到结果，并保留此前已发出的命令历史。ASR 转写仍可用于显示和诊断。所有停止命令都不写入 H1。需要关闭声音触发时，在 JSON 中设置 `"command": {"acoustic_stop": false}`，并保留原有 command 配置字段。
+
+会话空闲时可调用 `await sdk.switch_acoustic_stop("zipformer")` 切换后续会话的检测器，也接受 `"template"` 和 `"off"`。当前模式由 `sdk.acoustic_stop_backend` 返回。首次切换到 Zipformer 时加载模型，随后复用已加载的模型。
+
+[发布配置](../src/streamingcommand/assets/presets/huggingface-release.json)已填写权重仓库和固定提交。在线时可在首次启用 Zipformer 时自动下载，也可用下方命令提前下载这一项。已有缓存可以离线使用。本地 `timing-blend-25` 可配置为 `{"source":"local","path":"模型所在目录","variant":"timing-blend-25"}`，目录内应有 `zipformer-start-tail.onnx`。
+
+```bash
+streaming-command --config src/streamingcommand/assets/presets/huggingface-release.json download acoustic-stop
+```
+
 录音、麦克风和自有音频都支持传入初始历史 `history={"H1": "I=bend;T=none;P=left"}`。省略时从空历史开始。每段连续音频保留最近一条已确定的命令作为 H1。
+
+## 识别归档
+
+自动归档适用于 `listen()`、`transcribe_file()`、`stream()`、`session()` 和 `parse()`。事件默认归档。打开 `recording.enabled` 后，每场音频会话也会增量保存 WAV。迁移时沿用 SDK 的会话与关闭流程，并按 README 配置归档。 [迁移要求](../README.md#迁移必需的复盘记录)
+
+| 内容 | 文件与查询方式 |
+| --- | --- |
+| 识别器启动、模型或急停切换、文字解析输入及结果 | `runtime-<id>/events.jsonl`，路径见 `recognizer.info()["archive"]`。 |
+| 音频输入分包、SDK 发出的原始识别事件、候选更新、澄清输入及会话结束 | `session-<id>/events.jsonl`，路径见 `session.archive`。每行有 `sequence`、`utc`、`elapsed_ms`、`origin` 和原始 `event`。 |
+| 送入 SDK 的单声道 PCM16，16 kHz | `session-<id>/audio.wav`，需开启 `recording.enabled`。麦克风和文件输入保存转换后的 PCM。 |
+| 结束状态、文件路径、输入字节数和分包数 | 各目录的 `manifest.json`。完成会话标为 `completed`，提前关闭为 `interrupted`，失败为 `error`。 |
+
+SDK 在排队前归档 `origin="emitted"` 的事件。被急停过滤的排队命令另有 `event.discarded` 记录，复盘时可按段号和版本号对应。识别和归档错误可分别查看。写盘失败时记录警告，归档状态显示 `error`，识别继续运行。
 
 ## 指定模型来源
 
 | 配置范例 | 适合谁 |
 | --- | --- |
-| [示例 settings.json](../example/settings.json) | 用两个 Python 样板直接运行。固定 Hugging Face 上的 V17 ASR 与 step 1392 Clarification。 |
+| [示例 settings.json](../example/settings.json) | 用两个 Python 样板直接运行。固定 Hugging Face 上的 V25 ASR、step 336 Clarification 和 `timing-blend-25` 急停。 |
 | [本地最新测试版](../src/streamingcommand/assets/presets/local-latest.json) | 权重已在本地。复制后把各项 `path` 改成自己的实际目录。 |
 | [Hugging Face 发布版](../src/streamingcommand/assets/presets/huggingface-release.json) | 从远端加载到其他项目。JSON 列出每项资源的 URL 和 40 位提交 SHA。 |
-| [包的默认配置](../src/streamingcommand/assets/settings.json) | 了解省略配置路径时的默认模型和参数。 |
+| [随包配置模板](../src/streamingcommand/assets/settings.json) | 复制后填写需要的模型和参数，并显式传给识别器。 |
 
-`asr.profile` 选择语音处理策略。`command.model` 选择命令模型和 `models` 中的同名权重项。可以为 ASR 主模型 `asr`、参考模型 `asr-base`、语种模型 `language`、语音活动检测 `speech`、命令基座 `llm-base` 和选中的命令模型分别设置来源。
+`asr.profile` 选择语音处理策略。`command.model` 选择命令模型和 `models` 中的同名权重项。可以为 ASR 主模型 `asr`、参考模型 `asr-base`、语种模型 `language`、语音活动检测 `speech`、声音急停 `acoustic-stop`、命令基座 `llm-base` 和选中的命令模型分别设置来源。未填写可选的 `models.acoustic-stop` 时，使用包清单锁定的 Hugging Face 版本。
+
+识别器启动时要求显式配置。每个启用的识别阶段都需要填写模型选择和对应的来源，转写模式只需语音资源。缺少的字段会在下载或启动 worker 前报错。
 
 | `models.<资源名>.source` | 同一项中填写的字段 |
 | --- | --- |
 | `huggingface` | `url` 为模型仓库链接，`revision` 为完整提交 SHA，`subfolder` 可指定仓库子目录。 |
 | `local` | `path` 为模型目录，可以是绝对路径或相对配置文件的路径。 |
+| `package` | 仅供仍保留旧权重的历史开发目录使用。独立安装请使用 `huggingface` 或 `local`。 |
 
 命令权重可加 `expected_step`，启动时检查 `experiment.json` 中的步数。每个资源选用 `models` 条目或下方的旧式路径字段之一。旧候选排序器需要根目录里的 PEFT 适配器、`head.safetensors` 和 `experiment.json`。澄清模型的 PEFT 权重位于 `adapter/`，根目录还需要 `head.safetensors`、`clarify_head.pt` 和 `experiment.json`。
 
 | `command.model` | 权重 |
 | --- | --- |
-| `clarification-hybrid` | 默认和示例均用 Hugging Face 的 step 1392 |
-| `clarification-new` | step 3003，需要提供自己的模型来源 |
-| `clarification-latest` | step 936，需要提供自己的模型来源 |
+| `clarification-calibrated` | step 336，发布配置使用的版本 |
+| `clarification-hybrid` | step 1392 |
+| `clarification-new` | step 3003 |
+| `clarification-latest` | step 936 |
 | `phonocommand-llm-0.8b` | 旧候选排序器 |
 
-三种澄清模型支持 H1、器械护士的空方向候选和 `semantic-pair`。发布版使用的粤语处理策略由库在推理时应用。 [V17 ASR 发布记录](https://huggingface.co/humoiww/PhonoCommand-ASR/blob/ff8daaafd4a7fd4b396c2ffcab8da230d3c17a4f/releases/20261120-hybrid/ASR_PROFILE.json)
+发布配置中的 `models.asr-lora` 为 `v25-compact-lora` 指定下载并校验的低秩权重。使用自己的本地适配器时，配置 `asr.lora_weights` 和 `asr.lora_sha256`。 [V25 ASR 发布记录](https://huggingface.co/humoiww/PhonoCommand-ASR/blob/a306e206577dbf074e745974478b277999658eba/releases/20261130-v25/asr-lora/ASR_PROFILE.json)
+
+V25 发布配置通过 `models.asr-yue-assets` 自动下载并校验粤语短词复核所需的两份声学原型和 `sha256.json`。使用已有本地副本时，可以把这项改成 `{"source": "local", "path": "/path/to/v25-yue-assets"}`，指向包含这三个文件的目录。
 
 ## 更换候选
 
 编辑 JSON 的 `command.candidates`，或用 `command.candidates_file` 指向一份只含 I、T、P 的 JSON。从包的默认候选开始时，省略这两个字段。I 是意图，T 是目标，P 是方向或位置。
 
-器械护士场景可用以下配置。它只允许递交、停止和复位，方向结果为 `null`。
+器械护士场景可以从完整的配置范例开始，替换 `command` 部分并为所选模型填写 `models` 来源。以下候选只允许递交、停止和复位，方向结果为 `null`。
 
 ```json
 {
   "command": {
-    "model": "clarification-hybrid",
+    "model": "clarification-latest",
     "candidates": {
       "I": ["give", "stop", "reset"],
       "T": ["grasper", "gauze", "needle holder"],
@@ -161,13 +197,13 @@ I 和 T 至少各含一个值，每组里的名称应非空、唯一。P 非空�
 
 | 调用 | 用途 |
 | --- | --- |
-| `StreamingCommand(config=None, *, config_path=None, asr_backend=None, command_backend=None)` | 创建识别器。可以传配置对象、位置参数 JSON 路径，或 `config_path`。注入自定义 ASR 后端时，也由应用提供需要的命令后端。 |
+| `StreamingCommand(config=None, *, config_path=None, asr_backend=None, command_backend=None)` | 创建识别器。必须提供配置对象、位置参数 JSON 路径或 `config_path` 其中一种。注入自定义 ASR 后端时，也由应用提供需要的命令后端。 |
 | `StreamingASR(config=None, **kwargs)` | 只加载转写所需模型，音频接口相同。 |
 | `async with StreamingCommand(...) as recognizer` | 进入时启动，退出时关闭。`StreamingASR` 也支持。 |
-| `await StreamingCommand.initialize(config_path=None, *, config=None)` | 创建、启动并返回识别器，由调用方关闭。`StreamingASR.initialize(...)` 同样可用。 |
+| `await StreamingCommand.initialize(config_path=None, *, config=None)` | 按传入的 JSON 文件或显式配置对象启动识别器，由调用方关闭。转写可用 `StreamingASR.initialize(...)`。 |
 | `await recognizer.start()` | 启动已有实例，返回实例自身，可重复调用。 |
 | `recognizer.info()` | 查看就绪状态、实际模型和候选。ASR 的 `model_sources` 记录资源路径，命令后端的 `model_id`、`checkpoint_source`、`checkpoint_step` 和 `default_candidates` 记录权重和候选。 |
-| `await recognizer.switch_model(model)` | 在空闲时切换命令模型并返回新状态，继续复用 ASR。 |
+| `await recognizer.switch_model(model)` | 在空闲时切换到配置中已声明来源的命令模型，返回新状态并继续复用 ASR。 |
 | `await recognizer.close()` | 关闭活动音频和已加载的后端，可重复调用。关闭后可创建新的识别器。 |
 
 直接管理后端的应用可以使用 `await streamingcommand.backends.build_backends(config)` 获取待启动的 `(asr, command)`。禁用命令时，第二项为 `None`。
@@ -179,12 +215,12 @@ I 和 T 至少各含一个值，每组里的名称应非空、唯一。P 非空�
 | 字段 | 默认值及作用 |
 | --- | --- |
 | `models` | 为每项资源选择远端仓库、本地目录或打包权重，见[模型来源](#指定模型来源)。 |
-| `asr.backend`、`asr.device` | 默认 `native`、`auto`。可选 `cpu` 或 `cuda:N`，其中 N 是当前进程看到的设备编号。也支持需要兼容 CUDA 环境的 `vllm`、`vllm-builtin` 和用于协议测试的 `fake`。 [Windows 与 vLLM](../docs/VLLM_WINDOWS.md) |
-| `asr.profile` | 默认 `v15-canto-commit`。可选 `v17-yue-precision` 和历史单引擎策略 `v15`、`v15-realtime`、`v15-continuity`、`v15-temporal`、`v15-temporal-stream`、`v15-speech-aware`。 |
+| `asr.backend`、`asr.device` | 默认 `native`、`auto`。`auto` 选择第一张可见 CUDA 卡（`cuda:0`），CUDA 不可用时选择 CPU。可用 `cpu` 或 `cuda:N` 显式指定设备，N 按调用进程的 CUDA 可见列表编号。也支持需要兼容 CUDA 环境的 `vllm`、`vllm-builtin` 和用于协议测试的 `fake`。 [Windows 与 vLLM](../docs/VLLM_WINDOWS.md) |
+| `asr.profile` | 启用真实 ASR 时必填。可选 `v19-yue-pause-closure`（实验）、`v18-yue-mixed-pause`（实验）、`v17-yue-precision`、`v15-canto-commit`、`v15`、`v15-realtime`、`v15-continuity`、`v15-temporal`、`v15-temporal-stream`、`v15-speech-aware`。 |
 | `asr.python`、`asr.expected_gpu_uuid`、`asr.warmup` | 可指定 ASR worker 的解释器和预期 GPU，默认在启动时预热。 |
 | `asr.model_dir`、`asr.alternate_model_dir`、`asr.language_model_dir`、`asr.speech_model_dir` | 直接指定 ASR 主模型、参考基座、语种模型和 VAD 的本地目录。 |
 | `asr.compatibility_lock_file` | 与已有 POSIX 部署共用的额外 ASR 锁路径，可选。 |
-| `command.enabled`、`command.model`、`command.device` | 默认 `true`、`clarification-hybrid`、`auto`。设备选择用与 ASR 相同的规则。 |
+| `command.enabled`、`command.model`、`command.device` | 命令解析默认启用，模型 ID 必填。设备默认 `auto`，与 ASR 使用相同规则。 |
 | `command.candidates`、`command.candidates_file`、`command.candidate_profiles_dir` | 内嵌候选、候选文件、或候选配置目录，见[更换候选](#更换候选)。 |
 | `command.recognition_logic` | 默认 `original`。澄清模型可选 `semantic-pair`，比较本段与相邻未执行片段拼接后的命令。 |
 | `command.python`、`command.base_model_dir`、`command.checkpoint` | 可指定命令 worker 解释器、模型基座和 checkpoint 目录。 |
@@ -192,6 +228,14 @@ I 和 T 至少各含一个值，每组里的名称应非空、唯一。P 非空�
 | `interval_ms`、`endpoint_ms`、`max_segment_ms` | 默认 800、240、16000 毫秒，分别是流式更新间隔、定稿静音阈值和单段最长时长。 |
 | `event_queue_size`、`max_pending_audio_ms` | 默认 256 个事件、30000 毫秒音频，对积压设置上限。 |
 | `cache_dir`、`logs_dir`、`offline` | 用于改变缓存位置、日志目录和离线模式，`offline` 默认为 `false`。 |
+| `recording.events`、`recording.enabled` | 分别控制事件归档和输入 WAV，默认 `true`、`false`。也可用 `RecordingConfig(events=..., enabled=...)`。 |
+| `recording.root_dir` | 归档根目录，默认在日志目录下的 `recordings` 中。 |
+
+`v18-yue-mixed-pause` 使用 V15 的 ASR 解码。在近期有粤语声学证据、短片段符合粤英混说条件时，静音端点最多延到 360 ms。设为默认 240 ms 时，触发段的额外静音等待上限为 120 ms。等候期间继续收音，接上后以同一个音频窗做一次定稿解码。`session.started.endpoint_commit` 会报告条件等待上限。
+
+`v19-yue-pause-closure` 继承同样的条件等待。已切开的片段在准备拼接时，如果第一段已经定稿、有明确句尾标点，且该段当前声学语言置信度至少为 0.97 并与转写语言一致，则分别发布两个定稿。触发事件包含 `endpoint_join_veto`。这项判断复用原有定稿和语种查询。
+
+`v20-yue-recognition` 继承 V19 切分，并通过原声学编码结果辅助识别「褪後少少」「擠水」「洗鏡頭」等粤语。仅在当前声学语种和时长满足条件时启用词面判断。一个 ASR 引擎共用一次音频编码，部分片段会比较两次解码结果。此 profile 使用 `asr.backend=native`，包内含经过校验的适配器及声学参考。语音急停仍由 PCM 匹配独立触发。
 
 ## 候选文件
 

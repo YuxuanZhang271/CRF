@@ -4,8 +4,10 @@ from pathlib import Path, PureWindowsPath
 import re
 import json
 import copy
+from ._runtime.asr_profiles import COMPACT_LORA_PROFILE, YUE_RECOGNITION_PROFILES
 
 HYBRID_MODEL = "clarification-hybrid"
+CALIBRATED_MODEL = "clarification-calibrated"
 
 
 def _validate_candidates(value):
@@ -29,7 +31,7 @@ def _validate_candidates(value):
 class ASRConfig:
     backend: str = "native"
     device: str = "auto"
-    profile: str = "v15-canto-commit"
+    profile: str | None = None
     python: str | None = None
     model_dir: str | None = None
     alternate_model_dir: str | None = None
@@ -38,6 +40,8 @@ class ASRConfig:
     expected_gpu_uuid: str | None = None
     warmup: bool = True
     compatibility_lock_file: str | None = None
+    lora_weights: str | None = None
+    lora_sha256: str | None = None
 
     def __post_init__(self):
         """Check that the ASR backend exists and that the profile uses a single engine."""
@@ -45,12 +49,22 @@ class ASRConfig:
             raise ValueError("ASR backend must be native, vllm, vllm-builtin or fake")
         if self.profile == "v15-speech-aware-dual":
             raise ValueError("Parallel ASR engines are unsupported; use v15-speech-aware")
+        if self.lora_weights is not None or self.lora_sha256 is not None:
+            if (not isinstance(self.lora_weights, str) or not self.lora_weights.strip()
+                    or not isinstance(self.lora_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", self.lora_sha256)):
+                raise ValueError("ASR LoRA requires both lora_weights and lora_sha256")
+
+
+ACOUSTIC_STOP_BACKENDS = ("template", "zipformer")
+ACOUSTIC_STOP_RESOURCE = "acoustic-stop"
+ASR_LORA_RESOURCE = "asr-lora"
+ASR_YUE_ASSETS_RESOURCE = "asr-yue-assets"
 
 
 @dataclass
 class CommandConfig:
     enabled: bool = True
-    model: str = HYBRID_MODEL
+    model: str | None = None
     device: str = "auto"
     python: str | None = None
     checkpoint: str | None = None
@@ -61,25 +75,37 @@ class CommandConfig:
     expected_gpu_uuid: str | None = None
     candidates: dict[str, list[str]] | None = None
     candidate_profiles_dir: str | None = None
+    acoustic_stop: bool = True
+    acoustic_stop_backend: str = "template"
+    acoustic_stop_templates: str | None = None
 
     def __post_init__(self):
         """Validate inline candidates and require a single candidate source."""
+        if type(self.acoustic_stop) is not bool:
+            raise ValueError("command.acoustic_stop must be a boolean")
+        if self.acoustic_stop_backend not in ACOUSTIC_STOP_BACKENDS:
+            raise ValueError("command.acoustic_stop_backend must be template or zipformer")
         if self.candidates is not None and self.candidates_file is not None:
             raise ValueError("Choose either command.candidates or command.candidates_file")
         if self.candidates is not None:
             self.candidates = _validate_candidates(self.candidates)
 
+    @property
+    def acoustic_stop_mode(self):
+        return self.acoustic_stop_backend if self.enabled and self.acoustic_stop else "off"
+
 
 PUBLISHED_MODEL = "phonocommand-llm-0.8b"
 ASR_RESOURCES = ("asr", "asr-base", "language", "speech")
 BUNDLED_CHECKPOINTS = ("clarification-new", "clarification-latest")
-CLARIFICATION_MODELS = (*BUNDLED_CHECKPOINTS, HYBRID_MODEL)
+CLARIFICATION_MODELS = (*BUNDLED_CHECKPOINTS, HYBRID_MODEL, CALIBRATED_MODEL)
 CHECKPOINTS = (*CLARIFICATION_MODELS, PUBLISHED_MODEL)
 
 
 def _validate_sources(models):
     """Verify model names, source-specific fields, and pinned Hugging Face revisions."""
-    valid_names = {*ASR_RESOURCES, "llm-base", *CHECKPOINTS}
+    valid_names = {*ASR_RESOURCES, ASR_LORA_RESOURCE, ASR_YUE_ASSETS_RESOURCE,
+                   "llm-base", *CHECKPOINTS, ACOUSTIC_STOP_RESOURCE}
     if not isinstance(models, dict) or set(models) - valid_names:
         raise ValueError(f"models must map known resource names: {sorted(valid_names)}")
     for name, entry in models.items():
@@ -90,11 +116,14 @@ def _validate_sources(models):
             if name not in CHECKPOINTS or type(step) is not int or step < 0:
                 raise ValueError(f"models.{name}: expected_step requires a nonnegative checkpoint step")
         kind = entry.get("source")
+        if "variant" in entry and (name != ACOUSTIC_STOP_RESOURCE or kind not in ("local", "huggingface")
+                                   or not isinstance(entry["variant"], str) or not entry["variant"].strip()):
+            raise ValueError(f"models.{name}: variant requires an acoustic-stop source and a nonempty name")
         if kind in ("local", "package"):
             path = entry.get("path")
             if not isinstance(path, str) or not path.strip():
                 raise ValueError(f"models.{name}: {kind} requires an explicit path")
-            if set(entry) - {"source", "path", "expected_step"}:
+            if set(entry) - {"source", "path", "expected_step", "variant"}:
                 raise ValueError(f"models.{name}: unexpected {kind} source fields")
             if kind == "package" and (name not in BUNDLED_CHECKPOINTS or path != f"assets/models/{name}"):
                 raise ValueError(f"models.{name}: no such bundled checkpoint")
@@ -109,10 +138,26 @@ def _validate_sources(models):
                     PureWindowsPath(folder).drive or any(p in ("", ".", "..") for p in folder.split("/"))
                     or any(c in folder for c in "\\*?[]"))):
                 raise ValueError(f"models.{name}: invalid repository subfolder")
-            if set(entry) - {"source", "url", "revision", "subfolder", "expected_step"}:
+            if set(entry) - {"source", "url", "revision", "subfolder", "expected_step", "variant"}:
                 raise ValueError(f"models.{name}: unexpected Hugging Face source fields")
         else:
             raise ValueError(f"models.{name}: choose local, huggingface or package")
+
+
+@dataclass
+class RecordingConfig:
+    """Control event archives and single-channel input recordings independently."""
+    enabled: bool = False
+    events: bool = True
+    root_dir: str | None = None
+
+    def __post_init__(self):
+        """Reject ambiguous JSON toggles and empty archive paths."""
+        if type(self.enabled) is not bool or type(self.events) is not bool:
+            raise ValueError("recording.enabled and recording.events must be booleans")
+        if self.root_dir is not None and (not isinstance(self.root_dir, (str, Path))
+                                         or not str(self.root_dir).strip()):
+            raise ValueError("recording.root_dir must be a directory path")
 
 
 @dataclass
@@ -128,11 +173,14 @@ class StreamingConfig:
     logs_dir: str | None = None
     offline: bool = False
     models: dict[str, dict[str, str | int]] = field(default_factory=dict)
+    recording: RecordingConfig = field(default_factory=RecordingConfig)
 
     def __post_init__(self):
         """Check model and recognition-logic compatibility along with segment and queue capacities."""
         _validate_sources(self.models)
-        if self.command.enabled and self.command.model not in CHECKPOINTS:
+        if ASR_LORA_RESOURCE in self.models and self.asr.lora_weights is not None:
+            raise ValueError("Choose either models.asr-lora or asr.lora_weights")
+        if self.command.enabled and self.command.model is not None and self.command.model not in CHECKPOINTS:
             raise ValueError(f"Unknown command.model: {self.command.model}")
         if self.command.enabled and self.command.model == PUBLISHED_MODEL and self.command.recognition_logic != "original":
             raise ValueError("The published candidate ranker requires original recognition logic")
@@ -140,6 +188,25 @@ class StreamingConfig:
             raise ValueError("Invalid streaming intervals")
         if self.event_queue_size < 1 or self.max_pending_audio_ms < self.max_segment_ms:
             raise ValueError("Queue capacities must be positive and cover one maximum segment")
+
+    def _required_model_resources(self):
+        """Require model choices for the active stages and list their resource keys."""
+        names = []
+        if self.asr.backend != "fake":
+            if not self.asr.profile:
+                raise ValueError("Missing asr.profile in the recognition configuration")
+            names.extend(ASR_RESOURCES)
+            if self.asr.profile == COMPACT_LORA_PROFILE and ASR_LORA_RESOURCE in self.models:
+                names.append(ASR_LORA_RESOURCE)
+            if self.asr.profile in YUE_RECOGNITION_PROFILES and ASR_YUE_ASSETS_RESOURCE in self.models:
+                names.append(ASR_YUE_ASSETS_RESOURCE)
+        if self.command.enabled:
+            if not self.command.model:
+                raise ValueError("Missing command.model in the recognition configuration")
+            names.extend(("llm-base", self.command.model))
+            if self.command.acoustic_stop_mode == "zipformer":
+                names.append(ACOUSTIC_STOP_RESOURCE)
+        return names
 
     @classmethod
     def load(cls, path):
@@ -153,9 +220,16 @@ class StreamingConfig:
             raise ValueError(f"Unknown configuration keys: {sorted(set(value)-allowed)}")
         value["asr"] = ASRConfig(**value.get("asr", {}))
         value["command"] = CommandConfig(**value.get("command", {}))
+        recording = value.get("recording", {})
+        if not isinstance(recording, dict) or set(recording) - {f.name for f in fields(RecordingConfig)}:
+            raise ValueError("recording must contain only enabled, events and root_dir")
+        value["recording"] = RecordingConfig(**recording)
+        if value["recording"].root_dir is not None:
+            value["recording"].root_dir = str((path.parent / Path(value["recording"].root_dir).expanduser()).absolute())
         # User paths are relative to their config, never to the current cwd.
-        for obj, names in [(value["asr"], ("python", "model_dir", "alternate_model_dir", "language_model_dir", "speech_model_dir", "compatibility_lock_file")),
-                           (value["command"], ("python", "checkpoint", "base_model_dir", "candidates_file", "candidate_profiles_dir"))]:
+        for obj, names in [(value["asr"], ("python", "model_dir", "alternate_model_dir", "language_model_dir", "speech_model_dir", "compatibility_lock_file", "lora_weights")),
+                           (value["command"], ("python", "checkpoint", "base_model_dir", "candidates_file",
+                                               "candidate_profiles_dir", "acoustic_stop_templates"))]:
             for name in names:
                 item = getattr(obj, name)
                 if item and not Path(item).is_absolute():

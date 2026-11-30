@@ -1,19 +1,25 @@
 """Persistent engines, single-owner streaming sessions and asynchronous events."""
 import asyncio
-from contextlib import suppress
+from collections import deque
+from contextlib import aclosing, suppress
 import copy
 from pathlib import Path
-from .config import CLARIFICATION_MODELS, StreamingConfig
+from ._runtime.asr_profiles import COMPACT_LORA_PROFILE, ENGLISH_POSITION_PROFILE, GLOBAL_POSITION_PROFILE, WATER_COMMAND_PROFILE
+from .config import ACOUSTIC_STOP_BACKENDS, CLARIFICATION_MODELS, StreamingConfig
+from .recording import RecognitionArchive
+from .workers.command_water import filter_transcript
 
 
 class StreamingCommand:
     def __init__(self, config=None, *, config_path=None, asr_backend=None, command_backend=None):
-        """Accept a config object or JSON path and establish ownership of any injected backends."""
+        """Require a config object or JSON path and take ownership of any injected backends."""
         if config_path is not None:
             if config is not None:
                 raise ValueError("Choose either config or config_path")
             config = Path(config_path)
-        self.config = StreamingConfig.load(config) if isinstance(config, (str, Path)) else config or StreamingConfig()
+        if config is None:
+            raise ValueError("Recognition configuration is required. Pass config_path=... or an explicit StreamingConfig.")
+        self.config = StreamingConfig.load(config) if isinstance(config, (str, Path)) else config
         self.asr = asr_backend
         self.commands = command_backend
         self._lock = asyncio.Lock()
@@ -21,10 +27,14 @@ class StreamingCommand:
         self._session = None
         self._closed = False
         self._ready = False
+        self._zipformer_stop = None
+        self._acoustic_stop_override = None
+        self._archive = RecognitionArchive(self.config, "runtime")
+        self._archive_status = "completed"
 
     @classmethod
     async def initialize(cls, config_path=None, *, config=None):
-        """Start a recognizer with defaults or a JSON file and return the ready instance."""
+        """Start a recognizer with an explicit configuration and return the ready instance."""
         return await cls(config, config_path=config_path).start()
 
     async def start(self):
@@ -34,15 +44,23 @@ class StreamingCommand:
                 raise RuntimeError("Runtime is closed; create a new instance")
             if self._ready:
                 return self
+            self._archive.start()
+            self._archive.event({"type": "runtime.starting", "asr_profile": self.config.asr.profile,
+                                 "command_model": self.config.command.model})
             try:
                 if self.asr is None:
                     from .backends import build_backends
                     self.asr, self.commands = await build_backends(self.config)
+                if self.acoustic_stop_backend == "zipformer":
+                    await self._load_zipformer_stop()
                 await self.asr.start()
                 if self.commands is not None:
                     await self.commands.start()
                 self._ready = True
-            except BaseException:
+                self._archive.event({"type": "runtime.ready", "status": self.info()})
+            except BaseException as exc:
+                self._archive_status = "interrupted" if isinstance(exc, asyncio.CancelledError) else "error"
+                self._archive.exception("runtime.start", exc)
                 await self._close()
                 raise
         return self
@@ -51,8 +69,11 @@ class StreamingCommand:
         """Start the recognizer and return the ready instance for an async context."""
         return await self.start()
 
-    async def __aexit__(self, *exc):
+    async def __aexit__(self, exc_type, exc, traceback):
         """Close the recognizer when the caller leaves the async context."""
+        if exc is not None:
+            self._archive_status = "interrupted" if isinstance(exc, asyncio.CancelledError) else "error"
+            self._archive.exception("runtime.context", exc)
         await self.close()
 
     async def close(self):
@@ -67,21 +88,70 @@ class StreamingCommand:
         self._closed = True
         self._ready = False
         try:
-            if self._session is not None:
-                await self._session.close()
-        finally:
             try:
-                if self.asr is not None:
-                    await self.asr.close()
+                if self._session is not None:
+                    await self._session.close()
             finally:
-                if self.commands is not None:
-                    await self.commands.close()
+                self._zipformer_stop = None
+                try:
+                    if self.asr is not None:
+                        await self.asr.close()
+                finally:
+                    if self.commands is not None:
+                        await self.commands.close()
+        except BaseException as exc:
+            self._archive_status = "error"
+            self._archive.exception("runtime.close", exc)
+            raise
+        finally:
+            self._archive.event({"type": "runtime.closed", "status": self._archive_status})
+            self._archive.close(self._archive_status)
 
     def info(self):
         """Return a detached snapshot of readiness and backend status without starting models."""
         return {"implementation": "streamingcommand", "ready": self._ready,
+                "acoustic_stop_backend": self.acoustic_stop_backend,
+                "acoustic_stop_model": self.acoustic_stop_model,
+                "archive": self._archive.info(),
                 "asr": copy.deepcopy(self.asr.status) if self.asr else None,
                 "command": copy.deepcopy(self.commands.status) if self.commands else None}
+
+    @property
+    def acoustic_stop_backend(self):
+        if self.commands is None or not self.config.command.enabled:
+            return "off"
+        return self._acoustic_stop_override or self.config.command.acoustic_stop_mode
+
+    @property
+    def acoustic_stop_model(self):
+        if self.acoustic_stop_backend == "zipformer":
+            return getattr(self._zipformer_stop, "model_id", None)
+        return None
+
+    async def _load_zipformer_stop(self):
+        if self._zipformer_stop is None:
+            from ._runtime.zipformer_stop import ZipformerStop
+            self._zipformer_stop = await asyncio.to_thread(ZipformerStop, self.config)
+
+    async def switch_acoustic_stop(self, backend):
+        """Select the acoustic stop backend for subsequent sessions while idle."""
+        if backend not in (*ACOUSTIC_STOP_BACKENDS, "off"):
+            raise ValueError("Unknown acoustic stop backend")
+        await self.start()
+        with self._archive.operation("runtime.acoustic_stop", backend=backend) as result:
+            async with self._start_lock:
+                if self._closed:
+                    raise RuntimeError("Runtime is closed; create a new instance")
+                if self.commands is None or not self.config.command.enabled:
+                    raise RuntimeError("Command parsing is disabled")
+                if self._lock.locked():
+                    raise RuntimeError("Close the active audio session before switching acoustic stop")
+                async with self._lock:
+                    if backend == "zipformer":
+                        await self._load_zipformer_stop()
+                    self._acoustic_stop_override = backend
+                    result.update(backend=backend, model=self.acoustic_stop_model)
+        return backend
 
     def session(self, *, candidates=None, history=None, vad=None, interval_ms=None,
                 endpoint_ms=None, max_segment_ms=None, recognition_logic=None):
@@ -97,25 +167,38 @@ class StreamingCommand:
         it.
         """
         await self.start()
-        if self.commands is None:
-            raise RuntimeError("Command parsing is disabled")
-        if self._lock.locked():
-            raise RuntimeError("Close the active audio session before switching models")
-        async with self._lock:
-            if self.config.command.recognition_logic == "semantic-pair":
-                if model not in CLARIFICATION_MODELS:
-                    raise ValueError("Semantic-pair recognition requires a clarification model")
-            if model in self.commands.specs and model != self.commands.status["model_id"]:
-                from .resources import ModelStore
-                store = ModelStore.from_config(self.config)
-                checkpoint = await asyncio.to_thread(store.ensure, model)
-                self.commands.specs[model].update(
-                    checkpoint=str(checkpoint), checkpoint_source=store.source(model))
-            return await self.commands.switch(model)
+        with self._archive.operation("runtime.switch_model", model=model) as record:
+            if self.commands is None:
+                raise RuntimeError("Command parsing is disabled")
+            if self._lock.locked():
+                raise RuntimeError("Close the active audio session before switching models")
+            async with self._lock:
+                if self.config.command.recognition_logic == "semantic-pair":
+                    if model not in CLARIFICATION_MODELS:
+                        raise ValueError("Semantic-pair recognition requires a clarification model")
+                if model not in self.commands.specs:
+                    raise ValueError(f"Command model is not configured: {model}")
+                if model != self.commands.status["model_id"]:
+                    from .resources import ModelStore
+                    store = ModelStore.from_config(self.config)
+                    checkpoint = await asyncio.to_thread(store.ensure, model)
+                    self.commands.specs[model].update(
+                        checkpoint=str(checkpoint), checkpoint_source=store.source(model))
+                result = await self.commands.switch(model)
+                record["result"] = result
+                return result
 
     async def stream(self, source, *, candidates=None, history=None):
         """Consume PCM16 mono16k source and yield independent transcript/command events."""
-        async with self.session(candidates=candidates, history=history) as session:
+        async with aclosing(self._stream(source, candidates, history, {"kind": "pcm_stream"})) as events:
+            async for event in events:
+                yield event
+
+    async def _stream(self, source, candidates, history, source_info):
+        """Drive the shared session and attach the input source to its archive."""
+        session = self.session(candidates=candidates, history=history)
+        session._source = source_info
+        async with session:
             async def receive():
                 """Feed PCM from the source, signal EOF or failure, and close an owned async iterator."""
                 try:
@@ -142,24 +225,32 @@ class StreamingCommand:
     async def listen(self, *, device=None, candidates=None, history=None):
         """Convert microphone input into PCM and yield transcript and command events."""
         from .audio import microphone
-        async for event in self.stream(microphone(device), candidates=candidates, history=history):
-            yield event
+        source = {"kind": "microphone", "device": device}
+        async with aclosing(self._stream(microphone(device), candidates, history, source)) as events:
+            async for event in events:
+                yield event
 
     async def transcribe_file(self, path, *, realtime=True, candidates=None, history=None):
         """Decode and resample a file to the streaming format, optionally feeding it in real time."""
         from .audio import audio_file
-        async for event in self.stream(audio_file(path, realtime=realtime), candidates=candidates, history=history):
-            yield event
+        source = {"kind": "file", "path": str(Path(path).expanduser().absolute()), "realtime": realtime}
+        async with aclosing(self._stream(audio_file(path, realtime=realtime), candidates, history, source)) as events:
+            async for event in events:
+                yield event
 
     async def parse(self, text, *, candidates=None, history=None):
         """Parse one text turn outside an audio session, using the supplied candidates and history."""
         await self.start()
-        if self.commands is None:
-            raise RuntimeError("Command parsing is disabled")
-        if self._lock.locked():
-            raise RuntimeError("A streaming session is active; use its feedback API")
-        async with self._lock:
-            return await self.commands.parse(text, candidates or self.commands.default_candidates, history)
+        pool = (candidates or self.commands.default_candidates) if self.commands is not None else candidates
+        with self._archive.operation("text.parse", text=text, candidates=pool, history=history) as record:
+            if self.commands is None:
+                raise RuntimeError("Command parsing is disabled")
+            if self._lock.locked():
+                raise RuntimeError("A streaming session is active; use its feedback API")
+            async with self._lock:
+                result = await self.commands.parse(text, pool, history)
+                record["result"] = result
+                return result
 
 
 class StreamingASR(StreamingCommand):
@@ -186,20 +277,35 @@ class CommandStream:
                 or not self.interval_ms <= self.max_segment_ms <= config.max_pending_audio_ms):
             raise ValueError("Invalid streaming intervals or audio buffer capacity")
         self.queue = asyncio.Queue(maxsize=owner.config.event_queue_size)
+        self._priority = deque()
+        self._event_ready = asyncio.Event()
+        self._delivered_history = {}
         self.audio = self.commands = None
+        self._stop_detector = None
         self._started = self._closed = self._finished = False
         self._owns_lock = False
         self._consumer = False
         self._failure = None
         self._producer = None
+        self._completed = False
+        self._archive = RecognitionArchive(config, "session", runtime_id=owner._archive.id)
+        self._source = {"kind": "pcm_session"}
+
+    @property
+    def archive(self):
+        """Return the archive paths and current status once this session has started."""
+        return self._archive.info()
 
     async def __aenter__(self):
         """Start this audio session before accepting PCM from its caller."""
         await self.start()
         return self
 
-    async def __aexit__(self, *exc):
+    async def __aexit__(self, exc_type, exc, traceback):
         """Release this session's queues and ownership when leaving the async context."""
+        if exc is not None and exc is not self._failure and not isinstance(exc, GeneratorExit):
+            self._failure = exc
+            self._archive.exception("session.context", exc)
         await self.close()
 
     async def start(self):
@@ -214,9 +320,14 @@ class CommandStream:
         await self.owner._lock.acquire()
         self._owns_lock = True
         self.owner._session = self
+        self._archive.start()
+        self.owner._archive.event({"type": "runtime.session_opened", "session_id": self._archive.id,
+                                   "archive": self.archive})
+        self._archive.event({"type": "session.opened", "source": self._source, "status": self.owner.info()})
         try:
             from ._runtime.streaming import StreamingSession
             from ._runtime.endpoint_commit_bounded import BoundedYueEndpointCommitSession
+            from ._runtime.endpoint_mixed_pause import ClosedUtteranceEndpointSession, MixedLeadInEndpointSession
             from ._runtime.session_profiles import endpoint_policy
             from ._runtime.command_stream import CommandSession
             from ._runtime.semantic_pair import PairedCommandSession, validate_logic
@@ -224,81 +335,163 @@ class CommandStream:
             if self.owner.commands is not None:
                 kind = PairedCommandSession if logic == "semantic-pair" else CommandSession
                 self.commands = kind(self.owner.commands, self._emit, self.candidates or self.owner.commands.default_candidates, self.history)
+                self._delivered_history = copy.deepcopy(self.commands.history)
             commit_policy = endpoint_policy(self.owner.asr, self.endpoint_ms)
             kind = BoundedYueEndpointCommitSession if commit_policy["continuation_enabled"] else StreamingSession
+            if "mixed_pause_limit_ms" in commit_policy:
+                kind = MixedLeadInEndpointSession
+            if commit_policy.get("endpoint_closure_veto"):
+                kind = ClosedUtteranceEndpointSession
             self.audio = kind(self.owner.asr, self._transcript, interval_ms=self.interval_ms,
                 endpoint_ms=self.endpoint_ms, max_segment_ms=self.max_segment_ms, vad=self.vad)
+            stop_backend = self.owner.acoustic_stop_backend
+            if stop_backend == "zipformer":
+                self._stop_detector = self.owner._zipformer_stop.stream()
+            elif stop_backend == "template":
+                from ._runtime.acoustic_stop import AcousticStop
+                self._stop_detector = AcousticStop(self.owner.config.command.acoustic_stop_templates)
+            if self._stop_detector is not None:
+                self.audio.observe_frame = self._detect_stop
             await self.audio.start()
             self._started = True
             await self._emit({"type": "session.started", "sample_rate": 16000, "implementation": "streamingcommand",
                               "interval_ms": self.interval_ms, "endpoint_ms": self.endpoint_ms,
                               "max_segment_ms": self.max_segment_ms, "endpoint_commit": commit_policy,
-                              "recognition_logic": logic})
-        except BaseException:
+                              "recognition_logic": logic, "acoustic_stop": stop_backend != "off",
+                              "acoustic_stop_backend": stop_backend})
+            self._archive.event({"type": "session.settings",
+                                 "candidates": self.commands.candidates if self.commands else self.candidates,
+                                 "history": self.commands.history if self.commands else self.history})
+        except BaseException as exc:
+            self._failure = exc
+            self._archive.exception("session.start", exc)
             await self.close()
             raise
 
     async def _emit(self, event):
         """Queue an event with backpressure while the audio session is still open."""
         if not self._closed:
-            await self.queue.put(event)
+            self._archive.event(event, origin="emitted")
+            await self._enqueue(event)
+
+    async def _enqueue(self, event):
+        """Wake the event reader after adding an item to the normal queue."""
+        await self.queue.put(event)
+        self._event_ready.set()
+
+    def _detect_stop(self, frame, end_sample):
+        match = self._stop_detector.step(frame)
+        if match is None:
+            return False
+        if len(self._priority) >= self.queue.maxsize:
+            raise BufferError("Event consumer cannot keep up with acoustic stop intents")
+        segment = self.audio._next_id - 1
+        end_ms = end_sample / 16
+        stop_backend = self.owner.acoustic_stop_backend
+        if stop_backend == "zipformer":
+            text = match["label"]
+            timing = {"audio_end_ms": end_ms}
+            diagnostics = match
+        else:
+            template, distance, frame_count = match
+            text = template.split(" ")[0]
+            timing = {"audio_start_ms": end_ms - 20 * frame_count, "audio_end_ms": end_ms}
+            diagnostics = {"template": template, "distance": distance}
+        history = copy.deepcopy(self._delivered_history)
+        self.audio.interrupted_through = segment
+        self.commands.interrupt(segment, history)
+        event = {
+            "type": "command.final", "source": "acoustic_stop", "priority": "immediate",
+            "segment_id": segment, "interrupted_through_segment_id": segment,
+            "revision": 0, "is_final": True, "command": "Y", "status": "EXECUTE",
+            "execute": True, "resolved": True, "slots": {"I": "stop", "T": "none", "P": "none"},
+            "text": text, "backbone_calls": 0, "scores": {}, **timing,
+            "acoustic_stop_backend": stop_backend, "acoustic_match": diagnostics,
+            "history": history, "history_after": copy.deepcopy(history),
+            "candidate_version": self.commands.candidate_version,
+        }
+        self._archive.event(event, origin="emitted")
+        self._priority.append(event)
+        self._event_ready.set()
+        return True
 
     async def _transcript(self, event):
         """Publish an ASR update and pass eligible transcript events to the command scheduler."""
+        if self.owner.asr.status.get('asr_profile') in (WATER_COMMAND_PROFILE, ENGLISH_POSITION_PROFILE,
+                                                       GLOBAL_POSITION_PROFILE, COMPACT_LORA_PROFILE):
+            event = filter_transcript(event)
         await self._emit(event)
         if self.commands and event.get("type") in {"transcript.partial", "transcript.final"}:
             self.commands.submit(event)
 
     async def feed(self, pcm):
         """Accept whole PCM16 samples or raise when queued audio or events exceed their limits."""
-        if not self._started or self._closed or self._finished:
-            raise RuntimeError("Audio session is not accepting input")
-        if not isinstance(pcm, bytes) or len(pcm) % 2:
-            raise ValueError("Expected little-endian PCM16 mono16k bytes")
-        if len(pcm) > self.owner.config.max_pending_audio_ms * 32:
-            raise BufferError("Audio packet exceeds the configured buffer capacity")
-        # Backpressure is explicit. Audio is never silently dropped.
-        pending = sum(len(job.pcm) for job in self.audio._finals)
-        if self.audio._outgoing.qsize() > self.owner.config.event_queue_size:
-            raise BufferError("Event consumer cannot keep up; stop or consume events faster")
-        if pending + len(pcm) > self.owner.config.max_pending_audio_ms * 32:
-            raise BufferError("ASR cannot keep up with incoming audio; stop or pace the source")
-        await self.audio.feed(pcm)
+        try:
+            if not self._started or self._closed or self._finished:
+                raise RuntimeError("Audio session is not accepting input")
+            if not isinstance(pcm, bytes) or len(pcm) % 2:
+                raise ValueError("Expected little-endian PCM16 mono16k bytes")
+            if len(pcm) > self.owner.config.max_pending_audio_ms * 32:
+                raise BufferError("Audio packet exceeds the configured buffer capacity")
+            # Backpressure is explicit. Audio is never silently dropped.
+            pending = sum(len(job.pcm) for job in self.audio._finals)
+            if self.audio._outgoing.qsize() > self.owner.config.event_queue_size:
+                raise BufferError("Event consumer cannot keep up; stop or consume events faster")
+            if pending + len(pcm) > self.owner.config.max_pending_audio_ms * 32:
+                raise BufferError("ASR cannot keep up with incoming audio; stop or pace the source")
+            self._archive.audio_packet(pcm)
+            await self.audio.feed(pcm)
+        except BaseException as exc:
+            self._archive.exception("audio.feed", exc)
+            raise
 
     async def feedback(self, text, clarification_id):
         """Send a text answer to the current clarification without running ASR."""
-        if self.commands is None:
-            raise RuntimeError("Command parsing is disabled")
-        await self.commands.feedback(text, clarification_id)
+        with self._archive.operation("feedback", text=text, clarification_id=clarification_id):
+            if self.commands is None:
+                raise RuntimeError("Command parsing is disabled")
+            await self.commands.feedback(text, clarification_id)
 
     async def clear_memory(self):
         """Clear pending clarification state through the command scheduler when command parsing is enabled.
         """
-        if self.commands is None:
-            raise RuntimeError("Command parsing is disabled")
-        await self.commands.clear_memory()
+        with self._archive.operation("memory.clear"):
+            if self.commands is None:
+                raise RuntimeError("Command parsing is disabled")
+            await self.commands.clear_memory()
 
     def configure_candidates(self, candidates):
         """Replace the current candidate pool and return its new revision."""
-        if self.commands is None:
-            raise RuntimeError("Command parsing is disabled")
-        return self.commands.configure(candidates)
+        with self._archive.operation("candidates.configure", candidates=candidates) as record:
+            if self.commands is None:
+                raise RuntimeError("Command parsing is disabled")
+            result = self.commands.configure(candidates)
+            record["result"] = result
+            return result
 
     async def finish(self):
         """Drain final ASR and command results before enqueueing completion and end-of-stream."""
         if self._finished:
             return
         self._finished = True
-        await self.audio.finish()
-        if self.commands:
-            await self.commands.finish()
-        await self._emit({"type": "session.completed"})
-        await self.queue.put(None)
+        with self._archive.operation("session.finish"):
+            try:
+                await self.audio.finish()
+                if self.commands:
+                    await self.commands.finish()
+                self._archive.flush_audio()
+                await self._emit({"type": "session.completed"})
+                await self._enqueue(None)
+                self._completed = True
+            except BaseException as exc:
+                self._failure = exc
+                raise
 
     async def fail(self, exc):
         """Store an input failure so the event consumer receives it after queued events."""
         self._failure = exc
-        await self.queue.put(None)
+        self._archive.exception("session.input", exc)
+        await self._enqueue(None)
 
     async def events(self):
         """Yield queued events to one consumer and surface any source failure at end-of-stream."""
@@ -306,12 +499,27 @@ class CommandStream:
             raise RuntimeError("Only one event consumer is supported")
         self._consumer = True
         try:
-            while True:
-                event = await self.queue.get()
+            while not self._closed:
+                if self._priority:
+                    yield self._priority.popleft()
+                    continue
+                if self.queue.empty():
+                    self._event_ready.clear()
+                    await self._event_ready.wait()
+                    continue
+                event = self.queue.get_nowait()
                 if event is None:
                     if self._failure:
                         raise self._failure
                     return
+                if event["type"].startswith("command.") and "segment_id" in event:
+                    if self.commands and event["segment_id"] <= self.commands.interrupted_through:
+                        self._archive.event({"type": "event.discarded", "reason": "acoustic_stop",
+                                             "event_type": event["type"], "segment_id": event["segment_id"],
+                                             "revision": event.get("revision")})
+                        continue
+                    if event["type"] in {"command.final", "command.feedback"}:
+                        self._delivered_history = copy.deepcopy(event["history_after"])
                 yield event
         finally:
             self._consumer = False
@@ -322,23 +530,48 @@ class CommandStream:
         if self._closed:
             return
         self._closed = True
-        if self._producer is not None and self._producer is not asyncio.current_task():
-            self._producer.cancel()
-            with suppress(asyncio.CancelledError):
-                await self._producer
+        try:
+            if self._producer is not None and self._producer is not asyncio.current_task():
+                self._producer.cancel()
+                with suppress(asyncio.CancelledError):
+                    await self._producer
+        except BaseException as exc:
+            self._failure = exc
+            self._archive.exception("session.producer_close", exc)
+            raise
+        finally:
+            await self._release()
+
+    async def _release(self):
+        """Finalize the archive and release the active-session lock even after cancellation."""
         # Draining the queue releases publishers when the consumer stops early.
+        unread = self.queue.qsize() + len(self._priority)
         while not self.queue.empty():
             self.queue.get_nowait()
-        self.queue.put_nowait(None)
+        self._priority.clear()
+        self._event_ready.set()
         try:
-            if self.audio:
-                await self.audio.close()
-        finally:
             try:
+                if self.audio:
+                    await self.audio.close()
+            finally:
                 if self.commands:
                     await self.commands.close()
-            finally:
-                if self._owns_lock:
-                    self._owns_lock = False
-                    self.owner._session = None
-                    self.owner._lock.release()
+        except BaseException as exc:
+            self._failure = exc
+            self._archive.exception("session.close", exc)
+            raise
+        finally:
+            if self._failure is not None and not isinstance(self._failure, asyncio.CancelledError):
+                status = "error"
+            else:
+                status = "completed" if self._completed and self._failure is None else "interrupted"
+            self._archive.event({"type": "session.closed", "status": status, "unread_queue_items": unread})
+            self._archive.close(status)
+            self._stop_detector = None
+            if self._owns_lock:
+                self.owner._archive.event({"type": "runtime.session_closed", "session_id": self._archive.id,
+                                           "status": status, "archive": self.archive})
+                self._owns_lock = False
+                self.owner._session = None
+                self.owner._lock.release()

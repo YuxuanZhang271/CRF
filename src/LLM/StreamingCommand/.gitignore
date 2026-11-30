@@ -11,4 +11,19 @@ dist/
 .test-config/
 .test-cache/
 .test-logs/
+
+# Local model resources and recordings are excluded from source releases.
 /src/streamingcommand/assets/models/
+/src/streamingcommand/assets/acoustic_stop/
+/src/streamingcommand/assets/yue_recognition/
+/src/streamingcommand/assets/yue_recognition_restored/
+/src/streamingcommand/assets/warmup.wav
+/example/cantonese.wav
+*.safetensors
+*.onnx
+*.ckpt
+*.pt
+*.pth
+*.npz
+*.npy
+*.bin

@@ -9,7 +9,7 @@ import threading
 
 from .command_backend import validate_candidates
 
-from ..config import HYBRID_MODEL
+from ..config import CALIBRATED_MODEL, HYBRID_MODEL
 from .paths import ASSETS, candidate_root
 CONFIG_ROOT = candidate_root()
 PROFILE_ROOT = CONFIG_ROOT / "candidate_profiles"
@@ -74,7 +74,7 @@ class CandidateConfigs:
         name = self._defaults()["defaults"].get(model)
         if name:
             return self._path(name)
-        if model == HYBRID_MODEL:
+        if model in (HYBRID_MODEL, CALIBRATED_MODEL):
             profile = self._path("endoscope-hybrid.json")
             if profile.is_file():
                 return profile

@@ -23,6 +23,7 @@ class CausalContinuity:
         self.record_history=True
         self.fresh_short_transcribe=False
         self.require_long_history_repetition=False
+        self.restore_english_audio_positions = False
         self.timeline = bytearray()
         self.timeline_start = 0
         self.history = []
@@ -77,6 +78,22 @@ class CausalContinuity:
             return len(re.findall(r'\w+',record['text']))>len(repetition_signature(record['text']))
         return True
 
+    def english_audio_positions(self, job, language, hint, history_agreed):
+        """Distinguish English finals from the acoustic profile used to validate Yue and water."""
+        if language == 'English':
+            return True
+        if language is not None:
+            return False
+        current = (hint.get('temporal_language_queries') or {}).get('current') or hint
+        tag, probability = current.get('native_language_tag'), current.get('language_probability', 0)
+        if tag == 'en' and probability >= .75:
+            return True
+        # Long merged speech has no rolling LID query. Keep continuity across a
+        # brief pause after two agreeing English finals unless current LID is strong.
+        return (len(job.pcm) > 64000 and tag == 'zh' and probability < .9 and history_agreed
+                and len(self.history) >= 2 and all(r['language'] == 'English' for r in self.history[-2:])
+                and 0 <= job.start_sample - self.history[-1]['end'] <= 8000)
+
     async def request(self, op, **kwargs):
         """Supply one aligned audio prefix when eligible, then report coverage for the current segment
         alone.
@@ -97,6 +114,9 @@ class CausalContinuity:
             from .temporal_language import history_agrees
             agreed=history_agrees(self.history,self.minimum_history_agreement,
                                  self.reject_short_repetitions)
+        if self.restore_english_audio_positions and self.english_audio_positions(job, language, hint, agreed):
+            kwargs['audio_position_mode'] = 'restored'
+            kwargs['reuse_stream_prefix'] = False
         if (language=='English' or weak_english) and self.current_eligible(job.pcm) and agreed:
             for record in reversed(self.history[-self.count:]):
                 if not self.previous_eligible(record):

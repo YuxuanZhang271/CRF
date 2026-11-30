@@ -33,6 +33,8 @@ class YueEndpointCommitSession(StreamingSession):
         job,active=self._tentative,self._active
         if job is None or active is None or job.segment_id in self._finalized:
             return
+        if job.segment_id <= self.interrupted_through < active['id']:
+            return
         gap=active['last_voice_end']-job.last_voice_end_sample
         group_start=self._group_start.get(job.segment_id,job.start_sample)
         if not 0<gap<=self.continuation_samples:

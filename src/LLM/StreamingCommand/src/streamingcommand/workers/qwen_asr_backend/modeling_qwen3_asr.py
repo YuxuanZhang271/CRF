@@ -594,6 +594,7 @@ class SinusoidsPositionEmbedding(nn.Module):
         super().__init__()
         if channels % 2 != 0:
             raise ValueError("SinusoidsPositionEmbedding needs even channels input")
+        self.max_timescale = max_timescale
         log_timescale_increment = np.log(max_timescale) / (channels // 2 - 1)
         inv_timescales = torch.exp(-log_timescale_increment * torch.arange(channels // 2).float())
         scaled_time = torch.arange(length)[:, np.newaxis] * inv_timescales[np.newaxis, :]
@@ -602,6 +603,17 @@ class SinusoidsPositionEmbedding(nn.Module):
             torch.cat([torch.sin(scaled_time), torch.cos(scaled_time)], dim=1),
             persistent=False,
         )
+
+    @torch.no_grad()
+    def restore_after_checkpoint_load(self):
+        """Recreate this non-checkpoint buffer after a loading path that zeros it."""
+        table = self.positional_embedding
+        length, channels = table.shape
+        scale = np.log(self.max_timescale) / (channels // 2 - 1)
+        frequencies = torch.exp(-scale * torch.arange(channels // 2, dtype=torch.float32, device="cpu"))
+        time = torch.arange(length, dtype=torch.float32, device="cpu")[:, None]
+        angles = time * frequencies[None, :]
+        table.copy_(torch.cat((angles.sin(), angles.cos()), dim=1))
 
     # Return the sinusoidal embedding slice for the requested sequence length.
     def forward(self, seqlen: int):

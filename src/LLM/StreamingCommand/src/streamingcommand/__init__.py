@@ -1,11 +1,11 @@
 """Public API. Importing StreamingCommand does not load models or initialize CUDA."""
-from .config import ASRConfig, CommandConfig, StreamingConfig
+from .config import ASRConfig, CommandConfig, RecordingConfig, StreamingConfig
 from .pipeline import StreamingASR, StreamingCommand
 from .audio import microphone, audio_file
 
 __version__ = "0.1.1"
 __all__ = ["StreamingASR", "StreamingCommand", "ASRConfig", "CommandConfig",
-           "StreamingConfig", "microphone", "audio_file", "CandidateProfiles"]
+           "StreamingConfig", "RecordingConfig", "microphone", "audio_file", "CandidateProfiles"]
 
 
 def __getattr__(name):

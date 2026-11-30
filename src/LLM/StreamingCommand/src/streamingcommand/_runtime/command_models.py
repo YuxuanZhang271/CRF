@@ -8,13 +8,12 @@ else:
     from device_policy import DEFAULT_GPU_UUID
 
 from .paths import model_path
-from ..config import CLARIFICATION_MODELS, HYBRID_MODEL, PUBLISHED_MODEL
+from ..config import CALIBRATED_MODEL, CLARIFICATION_MODELS, HYBRID_MODEL, PUBLISHED_MODEL
 ROOT = Path(__file__).resolve().parent.parent
 GPU_UUID = DEFAULT_GPU_UUID
 CURRENT_MODEL = "clarification-current"
 NEW_MODEL = "clarification-new"
 LATEST_MODEL = "clarification-latest"
-DEFAULT_MODEL = NEW_MODEL
 LEGACY_CHECKPOINT = model_path("legacy")
 CLARIFICATION_CHECKPOINT = model_path("clarification-back")
 CURRENT_CLARIFICATION_CHECKPOINT = model_path("clarification-current")
@@ -25,6 +24,13 @@ LATEST_CLARIFICATION_CHECKPOINT = model_path("clarification-latest")
 H1_MODELS = frozenset(CLARIFICATION_MODELS)
 SINGLE_MODELS = frozenset((SINGLE_MODEL, *H1_MODELS))
 MODEL_SPECS = {
+    CALIBRATED_MODEL: {
+        "id": CALIBRATED_MODEL, "label": "Qwen 0.8B · 标定版澄清",
+        "checkpoint": str(model_path(CALIBRATED_MODEL)), "clarification": True,
+        "session_memory": False, "max_history_depth": 1,
+        "removed_intents": ["rotate"],
+        "description": "使用标定版命令表及最近一条历史，支持画面缩放、镜体进退及独立喷水和喷雾。",
+    },
     HYBRID_MODEL: {
         "id": HYBRID_MODEL, "label": "Qwen 0.8B · 新命令表澄清（step1392）",
         "checkpoint": str(model_path("clarification-hybrid")), "clarification": True,
@@ -55,7 +61,7 @@ MODEL_SPECS = {
         "description": "同一个模型解析命令并提出两个动作；下一句回答或新命令直接解析，不保存含义约定。",
     },
     NEW_MODEL: {
-        "id": NEW_MODEL, "label": "Qwen 0.8B · 新基线澄清（11/13，默认）",
+        "id": NEW_MODEL, "label": "Qwen 0.8B · 新基线澄清（11/13，step3003）",
         "checkpoint": str(NEW_CLARIFICATION_CHECKPOINT), "clarification": True,
         "session_memory": False, "max_history_depth": 1,
         "removed_intents": ["rotate"],

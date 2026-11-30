@@ -1,10 +1,13 @@
 import asyncio
+from pathlib import Path
+
 from streamingcommand import StreamingCommand
 
 
 async def main():
-    """Open the default recognizer and print final microphone transcripts and command decisions."""
-    async with StreamingCommand() as recognizer:
+    """Open the example configuration and print final microphone results."""
+    config = Path(__file__).resolve().parents[1] / "example" / "settings.json"
+    async with StreamingCommand(config_path=config) as recognizer:
         async for event in recognizer.listen():
             if event["type"] in ("transcript.final", "command.final", "command.error"):
                 print(event)

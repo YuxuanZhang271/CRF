@@ -11,7 +11,7 @@ import time
 
 from .command_backend import DEFAULT_CANDIDATES, validate_candidates, validate_history
 from .candidate_configs import CandidateConfigs
-from .command_models import DEFAULT_MODEL, model_specs, model_candidates, model_history
+from .command_models import model_specs, model_candidates, model_history
 from ..config import PUBLISHED_MODEL
 from .device_policy import DEFAULT_DEVICE, resolve_device, worker_visibility
 
@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parent
 
 
 class SelectableCommandParser:
-    def __init__(self, model=DEFAULT_MODEL, *, checkpoint=None, candidates_file=None, candidates=None,
+    def __init__(self, model, *, checkpoint=None, candidates_file=None, candidates=None,
                  device=DEFAULT_DEVICE, logs_root=None, python=None, checkpoint_overrides=None, base_model_dir=None, use_cuda_graphs=True, expected_gpu_uuid=None,
                  checkpoint_sources=None, candidate_profiles_dir=None):
         """Configure checkpoint specs, candidate profiles, and an isolated command worker without loading
@@ -31,7 +31,7 @@ class SelectableCommandParser:
         self.base_model_dir = base_model_dir
         self.use_cuda_graphs = use_cuda_graphs
         self.specs = model_specs(checkpoint)
-        if PUBLISHED_MODEL in (checkpoint_overrides or {}):
+        if PUBLISHED_MODEL in (checkpoint_overrides or {}) or PUBLISHED_MODEL in (checkpoint_sources or {}):
             self.specs[PUBLISHED_MODEL] = dict(
                 id=PUBLISHED_MODEL, label="PhonoCommand-LLM-0.8B · candidate ranker",
                 clarification=False, session_memory=False, max_history_depth=1)
@@ -39,6 +39,8 @@ class SelectableCommandParser:
             self.specs[key]["checkpoint"] = str(Path(value).resolve())
         for key, source in (checkpoint_sources or {}).items():
             self.specs[key]["checkpoint_source"] = source
+        if checkpoint_sources is not None:
+            self.specs = {key: spec for key, spec in self.specs.items() if key in checkpoint_sources}
         if model not in self.specs:
             raise ValueError("Unknown command model")
         self._candidates_file = Path(candidates_file) if candidates_file else None

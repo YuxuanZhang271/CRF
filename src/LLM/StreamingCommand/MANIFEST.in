@@ -1,0 +1,10 @@
+include NOTICE
+recursive-include example *.py *.json
+recursive-include examples *.py
+prune tests
+prune src/streamingcommand/assets/models
+prune src/streamingcommand/assets/acoustic_stop
+prune src/streamingcommand/assets/yue_recognition
+prune src/streamingcommand/assets/yue_recognition_restored
+exclude src/streamingcommand/assets/SOURCE_PROVENANCE.json
+global-exclude *.pyc *.pyo *.safetensors *.pt *.pth *.ckpt *.onnx *.npz *.npy *.bin *.wav

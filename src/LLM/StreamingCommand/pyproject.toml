@@ -21,6 +21,7 @@ dependencies = [
 test = ["pytest>=8", "pytest-asyncio>=0.23", "build>=1", "httpx>=0.27"]
 web = ["fastapi>=0.115", "uvicorn>=0.30"]
 speech = ["kokoro>=0.9.4,<1"]
+zipformer-stop = ["kaldi-native-fbank==1.23.3"]
 
 [project.scripts]
 streaming-command = "streamingcommand.cli:main"
@@ -28,8 +29,17 @@ streaming-command = "streamingcommand.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools]
+include-package-data = false
+
 [tool.setuptools.package-data]
-streamingcommand = ["assets/**/*", "workers/**/*"]
+streamingcommand = [
+  "assets/QWEN_LICENSE", "assets/QWEN_NOTICE", "assets/context.txt",
+  "assets/models.json", "assets/settings.json", "assets/windows_vllm_wheel.json",
+  "assets/config/*.json", "assets/config/candidate_profiles/*.json", "assets/presets/*.json",
+  "workers/yue_opencc/LICENSE.txt", "workers/yue_opencc/README.md",
+  "workers/yue_opencc/config/*.json", "workers/yue_opencc/dictionary/*.txt",
+]
 
 [tool.setuptools.data-files]
 "share/doc/streamingcommand" = ["doc/API.md", "docs/VLLM_WINDOWS.md", "docs/VALIDATION.md", "docs/DEMO_INTEGRATION.md"]
@@ -40,4 +50,3 @@ testpaths = ["tests"]
 
 [tool.setuptools.exclude-package-data]
 "*" = ["**/__pycache__/*", "**/*.pyc"]
-streamingcommand = ["assets/models/**/*"]

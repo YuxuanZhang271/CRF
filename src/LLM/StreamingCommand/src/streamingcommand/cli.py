@@ -4,13 +4,13 @@ import asyncio
 import json
 import platform
 import sys
-from .config import ASR_RESOURCES, StreamingConfig
+from .config import StreamingConfig
 
 
 def main(argv=None):
     """Dispatch resource diagnostics, model downloads, or a file or microphone recognition run."""
     parser = argparse.ArgumentParser(prog="streaming-command")
-    parser.add_argument("--config", help="JSON config; paths resolve relative to this file")
+    parser.add_argument("--config", required=True, help="JSON config with explicit model choices and sources")
     commands = parser.add_subparsers(dest="operation", required=True)
     commands.add_parser("doctor", help="Report dependencies without loading models")
     download = commands.add_parser("download", help="Download and verify pinned model resources")
@@ -19,12 +19,15 @@ def main(argv=None):
     run.add_argument("audio", nargs="?")
     run.add_argument("--asr-only", action="store_true")
     args = parser.parse_args(argv)
-    config = StreamingConfig.load(args.config) if args.config else StreamingConfig()
     from .resources import ModelStore
-    store = ModelStore.from_config(config)
-    active = list(ASR_RESOURCES) if config.asr.backend != "fake" else []
-    if config.command.enabled:
-        active.extend(["llm-base", config.command.model])
+    try:
+        config = StreamingConfig.load(args.config)
+        if args.operation == "run" and args.asr_only:
+            config.command.enabled = False
+        store = ModelStore.from_config(config)
+        active = {name: store.source(name) for name in config._required_model_resources()}
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
     if args.operation == "doctor":
         import importlib.metadata as metadata
         versions = {}
@@ -37,7 +40,7 @@ def main(argv=None):
                           "asr_backend": config.asr.backend, "asr_python": config.asr.python or sys.executable,
                           "asr_profile": config.asr.profile,
                           "command_model": config.command.model if config.command.enabled else None,
-                          "models": {name: store.source(name) for name in active}}, indent=2))
+                          "models": active}, indent=2))
     elif args.operation == "download":
         for name in args.models or active:
             print(name, store.ensure(name), flush=True)
