@@ -1,10 +1,14 @@
 """Incremental recognition events and optional mono PCM recording."""
 
+from collections import defaultdict
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from hashlib import sha256
 import json
 import logging
+from math import isfinite
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import time
 from uuid import uuid4
 import wave
@@ -20,6 +24,100 @@ def utc_now():
     return datetime.now(timezone.utc).isoformat()
 
 
+def export_segments(audio_path, events_path, destination):
+    """Export playback windows using the recorded ASR boundaries and original PCM."""
+    destination = Path(destination)
+    index_path = destination / "index.jsonl"
+    if index_path.is_file():
+        return index_path
+    starts, endpoints, finals, inputs = {}, {}, {}, {}
+    by_segment = defaultdict(list)
+    continued = {}
+    with Path(events_path).open(encoding="utf-8") as events:
+        for line in events:
+            row = json.loads(line)
+            event = row["event"]
+            segment = event.get("segment_id")
+            if type(segment) is not int or segment < 0:
+                continue
+            by_segment[segment].append(row)
+            kind = event.get("type")
+            if kind == "asr.input":
+                inputs[segment] = event, row["sequence"]
+                continue
+            if kind not in {"speech.started", "speech.stopped", "transcript.final"}:
+                continue
+            start, end = event.get("audio_start_ms"), event.get("audio_end_ms")
+            if not all(isinstance(t, (int, float)) and isfinite(t) for t in (start, end)) or end <= start:
+                continue
+            start, end = round(start * 16), round(end * 16)
+            if kind == "speech.started":
+                starts[segment] = start
+            elif kind == "speech.stopped":
+                endpoints[segment] = (start, end)
+            else:
+                parts = [item["segment_id"] for item in event.get("endpoint_components", [])
+                         if type(item.get("segment_id")) is int and item["segment_id"] != segment]
+                continued.update((part, segment) for part in parts)
+                finals[segment] = (start, end, row["sequence"], parts)
+
+    windows = {segment: (start, None) for segment, start in starts.items()}
+    windows.update({segment: final[:2] for segment, final in finals.items()})
+    windows.update(endpoints)
+    windows.update({segment: (event["start_sample"], event["end_sample"])
+                    for segment, (event, _) in inputs.items()})
+    ordered = sorted(windows, key=lambda segment: (windows[segment][0], segment))
+    with wave.open(str(audio_path), "rb") as source, TemporaryDirectory(dir=destination.parent) as temporary:
+        staged = Path(temporary) / "segments"
+        staged.mkdir()
+        rate = source.getframerate()
+        if (rate, source.getsampwidth(), source.getnchannels()) != (16000, 2, 1):
+            raise ValueError("Expected the original SDK input WAV in mono 16 kHz PCM16")
+        frames = source.getnframes()
+        with (staged / "index.jsonl").open("w", encoding="utf-8") as index:
+            for position, segment in enumerate(ordered):
+                start, end = windows[segment]
+                result_segment = continued.get(segment, segment)
+                final = finals.get(result_segment)
+                actual_input, input_seq = inputs.get(segment, (None, None))
+                if end is None:
+                    # An open segment has only the beginning marker. The next
+                    # segment or last received PCM bounds its unfinished audio.
+                    end = windows[ordered[position + 1]][0] if position + 1 < len(ordered) else frames
+                first, last = max(0, start), min(frames, end)
+                if actual_input and (start < 0 or end > frames or start >= end):
+                    raise ValueError(f"ASR input for segment {segment} is outside the recording")
+                if first >= last:
+                    continue
+                name = f"segment-{segment:04d}.wav"
+                source.setpos(first)
+                checksum = sha256() if actual_input else None
+                with wave.open(str(staged / name), "wb") as clip:
+                    clip.setparams(source.getparams())
+                    for offset in range(first, last, rate * 10):
+                        pcm = source.readframes(min(last - offset, rate * 10))
+                        if checksum is not None:
+                            checksum.update(pcm)
+                        clip.writeframesraw(pcm)
+                if checksum is not None and checksum.hexdigest() != actual_input["pcm_sha256"]:
+                    raise ValueError(f"Recorded PCM differs from ASR input for segment {segment}")
+                transcript_seq, parts = final[2:] if final else (None, [])
+                related = sorted((row for key in [*parts, result_segment] for row in by_segment[key]),
+                                 key=lambda row: row["sequence"])
+                row = {"segment_id": segment, "audio": name, "start_sample": first, "end_sample": last,
+                       "status": "final" if final else "unfinalized",
+                       "asr_input_sequence": input_seq, "result_segment_id": result_segment,
+                       "transcript_sequence": transcript_seq, "continued_from": parts,
+                       "event_sequences": [event["sequence"] for event in related],
+                       "results": f"segment-{segment:04d}.json"}
+                (staged / row["results"]).write_text(
+                    json.dumps({**row, "events": related}, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8")
+                index.write(json.dumps(row, ensure_ascii=False) + "\n")
+        staged.replace(destination)
+    return index_path
+
+
 class RecognitionArchive:
     def __init__(self, config, kind, *, runtime_id=None):
         """Reserve a unique identifier without opening files before recognition starts."""
@@ -33,6 +131,7 @@ class RecognitionArchive:
         self.error = None
         self.status = "idle"
         self._events = self._pcm = self._wav = None
+        self._segment_index = None
         self._started = self._ended = None
         self._opened = False
         self._sequence = self._packet_count = self._bytes = 0
@@ -48,6 +147,7 @@ class RecognitionArchive:
             "manifest": str(self.directory / "manifest.json"),
             "events": str(self.directory / "events.jsonl") if self.events_enabled else None,
             "audio": str(self.directory / "audio.wav") if self.audio_enabled else None,
+            "segments": str(self._segment_index) if self._segment_index is not None else None,
         }
 
     def start(self):
@@ -143,6 +243,11 @@ class RecognitionArchive:
         except Exception as exc:
             self._mark_error(exc)
 
+    def asr_input(self, segment_id, pcm, start_sample, end_sample):
+        """Index the original PCM at the final recognition call boundary."""
+        self.event({"type": "asr.input", "segment_id": segment_id, "start_sample": start_sample,
+                    "end_sample": end_sample, "pcm_sha256": sha256(pcm).hexdigest()}, origin="input")
+
     def flush_audio(self):
         """Make the current WAV readable before the recording is finalized."""
         if self._wav is not None:
@@ -169,6 +274,12 @@ class RecognitionArchive:
                 finally:
                     setattr(self, name, None)
         if self._opened:
+            try:
+                if self.audio_enabled and self.events_enabled and self.error is None:
+                    self._segment_index = export_segments(
+                        self.directory / "audio.wav", self.directory / "events.jsonl", self.directory / "segments")
+            except Exception as exc:
+                self._mark_error(exc)
             try:
                 self._manifest()
             except Exception as exc:

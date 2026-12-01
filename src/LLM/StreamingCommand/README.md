@@ -46,6 +46,7 @@ python example/live_recognize.py
 
 - 每场音频会话生成 `events.jsonl` 和 `manifest.json`。事件包含转写预览、定稿、命令、澄清、候选变更、急停、输入分包和错误。迁移后的应用可以只显示它需要的事件，SDK 仍会保存完整的会话事件。
 - 开启 WAV 后，该会话另存 `audio.wav`，保留送入 SDK 的单声道 16 kHz PCM，包括静音和末尾短包。
+- 同时开启事件和 WAV 时，会话关闭后生成 `segments/index.jsonl` 和逐段 WAV。每段另带一个同名 JSON，包含该段的转写、判令和已记录的执行事件。
 - 识别器的运行记录包含模型启动、切换和直接文字解析的输入及结果。通过 `recognizer.info()["archive"]` 和 `session.archive` 可查路径和状态。中途结束会保留已记录内容。
 
 [归档字段与复盘方式](doc/API.md#识别归档)

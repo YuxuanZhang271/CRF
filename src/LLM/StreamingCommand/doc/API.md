@@ -44,7 +44,7 @@ if __name__ == "__main__":
 | 识别已有录音 | `async for event in recognizer.transcribe_file(path)` | 连续的转写和命令事件 |
 | 直接解析一句文字 | `result = await recognizer.parse(text)` | 一个包含 `status`、`slots`、`resolved` 和 `execute` 的字典 |
 
-`transcribe_file(path, *, realtime=True, candidates=None, history=None)` 自动解码、下混并重采样。默认按录音时长输入，也可以设 `realtime=False`。在仓库根目录执行 `python example/recognize.py` 可回放随附的粤语录音。 [录音样板](../example/recognize.py)
+`transcribe_file(path, *, realtime=True, candidates=None, history=None)` 自动解码、下混并重采样。默认按录音时长输入，也可以设 `realtime=False`。执行 `python example/recognize.py /path/to/audio.wav` 可回放自己的录音。 [录音样板](../example/recognize.py)
 
 `parse(text, *, candidates=None, history=None)` 需要启用命令模型，并在识别器空闲时调用。传入非空文字，例如 `await recognizer.parse("Bend up.")`。每次独立调用的历史由应用传入。
 
@@ -87,7 +87,10 @@ streaming-command --config src/streamingcommand/assets/presets/huggingface-relea
 | 识别器启动、模型或急停切换、文字解析输入及结果 | `runtime-<id>/events.jsonl`，路径见 `recognizer.info()["archive"]`。 |
 | 音频输入分包、SDK 发出的原始识别事件、候选更新、澄清输入及会话结束 | `session-<id>/events.jsonl`，路径见 `session.archive`。每行有 `sequence`、`utc`、`elapsed_ms`、`origin` 和原始 `event`。 |
 | 送入 SDK 的单声道 PCM16，16 kHz | `session-<id>/audio.wav`，需开启 `recording.enabled`。麦克风和文件输入保存转换后的 PCM。 |
+| 按识别段复盘 | 同时开启事件与 WAV 后，会话关闭时生成 `segments/segment-<id>.wav`、同名结果 JSON 和 `segments/index.jsonl`。索引路径见 `session.archive["segments"]`。 |
 | 结束状态、文件路径、输入字节数和分包数 | 各目录的 `manifest.json`。完成会话标为 `completed`，提前关闭为 `interrupted`，失败为 `error`。 |
+
+每次 ASR 定稿调用前记录输入的采样边界和 PCM 哈希。片段索引的 `start_sample` 和 `end_sample` 是原始 `audio.wav` 中的半开采样区间。续接定稿分别保留每次 ASR 的输入音窗，用 `result_segment_id` 关联共同的结果。`asr_input_sequence`、`transcript_sequence` 和 `event_sequences` 对应归档事件的 `sequence`。收尾时未定稿的片段标为 `unfinalized`。
 
 SDK 在排队前归档 `origin="emitted"` 的事件。被急停过滤的排队命令另有 `event.discarded` 记录，复盘时可按段号和版本号对应。识别和归档错误可分别查看。写盘失败时记录警告，归档状态显示 `error`，识别继续运行。
 

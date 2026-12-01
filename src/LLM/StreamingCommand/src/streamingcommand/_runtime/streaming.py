@@ -75,6 +75,7 @@ class StreamingSession:
         self._next_id = 0
         self.interrupted_through = -1
         self.observe_frame = None
+        self.observe_final_input = None
         self._finals = deque()
         self._partial = None
         self._wake = asyncio.Event()
@@ -330,6 +331,8 @@ class StreamingSession:
                     return await custom_decoder(*args,start_sample=job.start_sample,
                                                 end_sample=job.end_sample,**kwargs)
                 return await decode_final(self.asr,*args,**kwargs)
+            if self.observe_final_input is not None:
+                self.observe_final_input(job.segment_id, job.pcm, job.start_sample, job.end_sample)
             decoded = await final_decoder(job.segment_id, job.pcm,
                                          on_probe=publish_probe,
                                          should_retry=lambda: not self._closing,

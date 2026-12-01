@@ -344,6 +344,8 @@ class CommandStream:
                 kind = ClosedUtteranceEndpointSession
             self.audio = kind(self.owner.asr, self._transcript, interval_ms=self.interval_ms,
                 endpoint_ms=self.endpoint_ms, max_segment_ms=self.max_segment_ms, vad=self.vad)
+            if self._archive.audio_enabled and self._archive.events_enabled:
+                self.audio.observe_final_input = self._archive.asr_input
             stop_backend = self.owner.acoustic_stop_backend
             if stop_backend == "zipformer":
                 self._stop_detector = self.owner._zipformer_stop.stream()
@@ -567,11 +569,21 @@ class CommandStream:
             else:
                 status = "completed" if self._completed and self._failure is None else "interrupted"
             self._archive.event({"type": "session.closed", "status": status, "unread_queue_items": unread})
-            self._archive.close(status)
-            self._stop_detector = None
-            if self._owns_lock:
-                self.owner._archive.event({"type": "runtime.session_closed", "session_id": self._archive.id,
-                                           "status": status, "archive": self.archive})
-                self._owns_lock = False
-                self.owner._session = None
-                self.owner._lock.release()
+            try:
+                if self._archive.audio_enabled and self._archive.events_enabled:
+                    closing = asyncio.create_task(asyncio.to_thread(self._archive.close, status))
+                    try:
+                        await asyncio.shield(closing)
+                    except asyncio.CancelledError:
+                        await closing
+                        raise
+                else:
+                    self._archive.close(status)
+            finally:
+                self._stop_detector = None
+                if self._owns_lock:
+                    self.owner._archive.event({"type": "runtime.session_closed", "session_id": self._archive.id,
+                                               "status": status, "archive": self.archive})
+                    self._owns_lock = False
+                    self.owner._session = None
+                    self.owner._lock.release()
