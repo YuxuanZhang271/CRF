@@ -47,7 +47,7 @@ py -3.12 -m venv .asr-vllm
 不要为了 ASR 更改已有 LLM 环境；在配置中指定独立解释器：
 
 ```python
-ASRConfig(backend="vllm-builtin", python=r"C:\app\.asr-vllm\Scripts\python.exe", device="cuda:0")
+ASRConfig(backend="vllm-builtin", python=".asr-vllm/Scripts/python.exe", device="cuda:0")
 ```
 
 该解释器需有 numpy、safetensors 和对应 vLLM 所需的 Transformers。

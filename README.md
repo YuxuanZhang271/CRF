@@ -8,20 +8,35 @@ CRF provides a browser dashboard for a UR5 arm, a flexible endoscope, camera per
 
 ## Setup
 
-Use a Windows PC with Conda for the full hardware setup. Connect the required UR5, GTS controller, and camera. Run commands from the repository root in PowerShell.
+Use Windows and PowerShell for the full hardware setup with the native GTS Flex driver. Ubuntu supports camera-only, arm-only, and recording workflows; camera capture uses Video4Linux2 instead of DirectShow. Run the commands below from the repository root.
 
 ### 1. Create the environment
 
-```powershell
-conda env create -f environment.yaml
+Use Conda on Windows x64 or Ubuntu x86_64. Conda supplies Python and the native PyKDL and PortAudio libraries; pip reads the direct Python dependencies from `pyproject.toml`.
+
+```sh
+git submodule update --init --checkout dependencies/kdl_parser
+conda create -n crf -c conda-forge python=3.12 pip "python-orocos-kdl=1.5.*" "portaudio>=19,<20"
 conda activate crf
 ```
 
-For an existing environment, refresh the voice dependencies:
+Choose the PyTorch wheels for the destination device. For CPU:
 
-```powershell
-python -m pip install -r src/llm/requirements.txt
+```sh
+python -m pip install "torch>=2.11,<2.12" "torchvision>=0.26,<0.27" "torchaudio>=2.11,<2.12" --index-url https://download.pytorch.org/whl/cpu
 ```
+
+For an NVIDIA device compatible with CUDA 13.0, replace the index URL with `https://download.pytorch.org/whl/cu130`. Use a wheel index and compatible PyTorch versions appropriate to other devices. Existing environments with compatible PyTorch already installed can skip this step.
+
+Install the local KDL parser, vendored voice SDK, and application dependencies together, using relative paths:
+
+```sh
+python -m pip install -e ./dependencies/kdl_parser -e "./src/llm/streamingcommand_sdk[speech]" -e .
+```
+
+Use the same pip command after editing `pyproject.toml`. Conda does not read `pyproject.toml` directly; pip installs its Python dependencies into the activated Conda environment. On Ubuntu, OpenCV may also require the system packages `libgl1` and `libglib2.0-0`.
+
+Recreate the Python environment for each operating system; copy the complete `models/` directory to reuse checkpoints. Model cache paths in voice settings are relative to that settings file, and default assets, recordings, and logs are located from the checkout, so changing the drive letter or mount point requires no path edits. Relative command-line paths are resolved from the current directory; the examples assume the repository root.
 
 ### 2. Prepare models
 
@@ -34,7 +49,7 @@ python src/tools/prepare_models.py
 To copy and verify the weights from the supplied handoff package, provide its `assets` directory:
 
 ```powershell
-python src/tools/prepare_models.py --scope-source "C:\path\to\handoff\assets"
+python src/tools/prepare_models.py --scope-source handoff/assets
 ```
 
 Preparation checks the paired vision models and downloads the pinned voice models, including optional clarification speech models, into `models/`. Allow about 12 GB of storage. Run preparation before starting CRF. To prepare voice models only, use `--skip-scope`; to prepare or verify only vision models, use `--skip-llm`.

@@ -1,5 +1,5 @@
-# Optional upstream source reference; the runtime uses kdl-parser-jvytee
-# from environment.yaml. Updates check out the commit recorded by CRF.
+# Install kdl-parser-jvytee from this relative path as described in README.md.
+# Updates check out the commit recorded by CRF.
 [submodule "dependencies/kdl_parser"]
 	path = dependencies/kdl_parser
 	url = https://github.com/jvytee/kdl_parser.git

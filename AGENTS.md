@@ -10,7 +10,8 @@
 
 ## Environment and entry points
 
-- Supported deployment: Windows, PowerShell, Conda environment `crf`, UR5 RTDE, native GTS Flex driver, and DirectShow camera.
+- Environment: Conda environment `crf` supplies Python, PyKDL, and PortAudio. The root `pyproject.toml` lists direct Python dependencies installed with pip alongside the local KDL parser and vendored voice SDK; see README for relative-path installation commands and CPU/CUDA wheel selection.
+- Full hardware deployment: Windows, PowerShell, UR5 RTDE, native GTS Flex driver, and DirectShow camera. Ubuntu supports camera-only, arm-only, and recording workflows with Video4Linux2 capture; the native Flex driver and global keyboard hook remain Windows-only.
 - Main launcher: `src/flex_endo_robo/flex_endo/Start-FlexControl.ps1`. App entry: `src/app.py`.
 - Driver solution: `src/flex_endo_robo/flex_endo/FlexEndoscopeDriver.sln`; build Debug or Release **x86** with MSVC v143. Executable output: `build/Win32/<Configuration>/FlexEndoscopeDriver.exe` relative to the solution directory.
 - `Planned` feedback controls physical motors. `Simulated` simulates only Flex; combine it with `-FlexOnly` to omit the UR5 connection. Camera preview still requires a camera.
@@ -40,6 +41,7 @@
 - Route accepted voice and dashboard tasks through the shared task coordinator. Keep task IDs synchronized with README and voice mappings.
 - LISTEN gates task triggering, not recognition. Disabling LISTEN leaves active tasks running; fast spoken Stop also requires LISTEN to be on.
 - Preserve CB3 Freedrive's `teachMode()` / `endTeachMode()` compatibility calls unless the supported controller requirements change.
+- The pinned KDL parser uses the legacy `Joint.None` enum. `kinematics.py` adapts its non-moving joint converter for modern PyKDL's `Joint.Fixed`; retain the six-joint order and tip-speed validation when changing this compatibility boundary.
 - Treat `src/llm/streamingcommand_sdk/` as vendored source; retain licenses, notices, and provenance. `dependencies/kdl_parser` is the only declared submodule; preserve the recorded commit unless an update is requested.
 - Keep generated build files, caches, downloaded models, recordings, and logs out of Git. Retain the bundled YOLO weights, GTS SDK binaries, and SDK model manifest/configuration.
 - Keep local and downloaded checkpoints under `models/scope/` or `models/llm/`; the bundled Test-mode detector at `models/scope/yolov8n.pt` is the tracked exception.
@@ -47,7 +49,7 @@
 
 ## Validation
 
-- Run relevant Python tests using the activated `crf` environment and relevant dashboard tests with Node.
+- Run relevant Python tests using the activated `crf` Conda environment and relevant dashboard tests with Node.
 - Changes to motion, stop behavior, voice dispatch, or recording need the corresponding hardware-free regression checks. Native driver changes also need appropriate x86 build/native checks when the toolchain is available.
 - For documentation-only changes, check local links/anchors, executable paths, supported flags/defaults, task IDs, and shortcut mappings. Do not start hardware to validate prose.
 - Use `git diff --ignore-submodules=all --check` for whitespace checks. Report any checks that could not run and their concrete cause.

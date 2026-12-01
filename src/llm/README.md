@@ -6,14 +6,16 @@ With LISTEN on, the standalone English word “stop” requests Task 0. The dash
 
 ## Prepare voice models
 
-From the repository root, with `crf` activated:
+From the repository root, activate the Conda environment prepared using [the project setup instructions](../../README.md#1-create-the-environment). Python dependencies are declared in the root `pyproject.toml` and the vendored SDK's own `pyproject.toml`:
 
 ```powershell
-python -m pip install -r src/llm/requirements.txt
+conda activate crf
 python src/tools/prepare_models.py --skip-scope
 ```
 
 This downloads the configured ASR, language, VAD, and command models, plus optional clarification-speech models, into `models/llm/`. Allow about 12 GB for the complete model setup. Prepare models before starting the app; model downloads are not needed during normal operation.
+
+To carry prepared models to another computer, copy the complete project together with `models/`, including the full `models/llm/hub/` directory structure. The cache path is relative to `settings.json`, so changing the project location or drive letter does not require a cache-path change. Keep model files on that drive rather than links to another computer's user cache. Downloaded models are ignored by Git and must be copied separately from a fresh checkout. Install the Python environment on the destination computer before running CRF.
 
 To check the voice environment without downloading models:
 

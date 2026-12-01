@@ -144,6 +144,7 @@ recordings/
 # ---------------------------------------------------------
 # Downloaded model weights / local caches
 # ---------------------------------------------------------
+models/
 /models/*
 !/models/scope/
 /models/scope/*

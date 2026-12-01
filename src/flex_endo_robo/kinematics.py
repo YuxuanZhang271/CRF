@@ -27,12 +27,31 @@ import math
 
 import numpy as np
 
+
+def _compatible_tree_parser(kdl, parser):
+    """Adapt the pinned parser's legacy fixed-joint enum to modern PyKDL."""
+    if not hasattr(kdl.Joint, 'None') and hasattr(kdl.Joint, 'Fixed'):
+        original_converter = parser._toKdlJoint
+
+        def convert_joint(joint):
+            # Preserve the upstream parser's treatment of non-moving joints;
+            # delegate moving joints so their origins and axes are unchanged.
+            if joint.type in ('fixed', 'floating', 'planar', 'unknown'):
+                return kdl.Joint(joint.name, kdl.Joint.Fixed)
+            return original_converter(joint)
+
+        # Adapt only this parser, without changing PyKDL or the submodule files.
+        parser._toKdlJoint = convert_joint
+    return parser.treeFromString
+
+
 try:
     import PyKDL
     try:
-        from kdl_parser.urdf import treeFromString
+        import kdl_parser.urdf as _urdf_parser
     except ImportError:
-        from kdl_parser_py.urdf import treeFromString
+        import kdl_parser_py.urdf as _urdf_parser
+    treeFromString = _compatible_tree_parser(PyKDL, _urdf_parser)
     HAS_KDL = True
 except ImportError as error:
     logging.getLogger(__name__).warning("KDL imports failed: %s", error)

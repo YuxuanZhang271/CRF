@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "crf"
+version = "0.1.0"
+description = "Robot, endoscope, perception, and offline voice dashboard"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+# Direct application dependencies; the vendored SDK declares its own dependencies.
+dependencies = [
+    "numpy>=1.26,<3",
+    "opencv-python>=4.10,<6",
+    "ultralytics>=8.4,<9",
+    "ur-rtde>=1.6,<2",
+    "kdl-parser-jvytee==0.1",
+    # The KDL parser does not declare its bundled URDF parser dependencies.
+    "lxml>=4,<7",
+    "PyYAML>=6,<7",
+    "matplotlib>=3.8,<4",
+    "psutil>=5.9,<8",
+    "nvidia-ml-py>=12,<14",
+    "huggingface-hub>=0.30,<2",
+    "streamingcommand[speech]>=0.1.1,<0.2",
+    # Install matching CPU or CUDA wheels before installing the application.
+    "torch>=2.11,<2.12",
+    "torchvision>=0.26,<0.27",
+    "torchaudio>=2.11,<2.12",
+    "tzdata>=2024; sys_platform == 'win32'",
+]
+
+# CRF is launched from src/app.py; this package installs dependency metadata only.
+[tool.setuptools]
+packages = []

@@ -55,29 +55,30 @@
   "models": {
     "asr": {
       "source": "local",
-      "path": "/home/zihan/data/code/PhonoCommandDialogue/WhisperHotword/results/model_data_diagnostic_v15_gpu1_20261016/candidate_model"
+      "path": "../../../../../../../models/llm/hub/models--humoiww--PhonoCommand-ASR/snapshots/ff8daaafd4a7fd4b396c2ffcab8da230d3c17a4f"
     },
     "asr-base": {
       "source": "local",
-      "path": "/home/zihan/data/code/PhonoCommandDialogue/WhisperHotword/.model-cache/qwen3-asr-1.7b"
+      "path": "../../../../../../../models/llm/hub/models--Qwen--Qwen3-ASR-1.7B/snapshots/7278e1e70fe206f11671096ffdd38061171dd6e5"
     },
     "speech": {
       "source": "local",
-      "path": "/home/zihan/data/code/PhonoCommandDialogue/WhisperHotword/.model-cache/silero-vad-onnx"
+      "path": "../../../../../../../models/llm/hub/models--humoiww--PhonoCommand-ASR/snapshots/ff8daaafd4a7fd4b396c2ffcab8da230d3c17a4f/silero_vad"
     },
     "language": {
       "source": "local",
-      "path": "/home/zihan/data/code/PhonoCommandDialogue/WhisperHotword/.model-cache/sensevoice-small"
+      "path": "../../../../../../../models/llm/hub/models--FunAudioLLM--SenseVoiceSmall/snapshots/3847d57b6bdf2dd8875cb1508d2af43d80a16bf7"
     },
     "llm-base": {
       "source": "local",
-      "path": "/home/zihan/.cache/huggingface/hub/models--Qwen--Qwen3.5-0.8B/snapshots/2fc06364715b967f1860aea9cf38778875588b17"
+      "path": "../../../../../../../models/llm/hub/models--Qwen--Qwen3.5-0.8B/snapshots/2fc06364715b967f1860aea9cf38778875588b17"
     },
     "clarification-hybrid": {
       "source": "local",
       "expected_step": 1392,
-      "path": "/home/zihan/data/code/PhonoCommandDialogue/notebooks/outputs/single_model_clarification/20261119_hybrid_voice_stratified20_gpu0/best"
+      "path": "../../../../../../../models/llm/hub/models--humoiww--PhonoCommand-LLM-0.8B/snapshots/d5217d0c486933822da027600d7ceb9ed2d9bfb7/clarification-hybrid"
     }
   },
-  "offline": true
+  "offline": true,
+  "cache_dir": "../../../../../../../models/llm"
 }
