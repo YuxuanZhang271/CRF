@@ -8,6 +8,40 @@ from .pooled_acoustic_language import PooledAcousticLanguageHint
 from .acoustic_speech import AcousticSpeechEvidence
 
 
+async def decode_short_partial(self,segment_id,pcm,*,start_sample,end_sample):
+    """Allow a short causal preview only when recent English hypotheses and audio evidence agree."""
+    if len(pcm)>64000:return None
+    helper=self._continuity
+    previous=helper.history[-2:]
+    if (not history_agrees(previous,2,reject_short_repetitions=True) or
+        any(r['language']!='English' for r in previous) or
+        end_sample-previous[0]['start']>6*16000):
+        return None
+    hint=await self.acoustic_language_for_window(pcm,start_sample=start_sample,end_sample=end_sample)
+    pair=hint['temporal_language_queries']
+    # A partial is not an independent utterance or a final language
+    # observation. It cannot seed or validate its own later prefix.
+    policy=copy.copy(self._temporal_language).choose(
+        pcm,pair['current'],pair['rolling'],start_sample/16,end_sample/16,
+        speech_evidence=hint.get('acoustic_speech_evidence'))
+    hint={**hint,'requested_language':policy['requested_language'],
+          'temporal_language_policy':policy}
+    if policy['requested_language']!='English':return None
+    assert helper.job is None and helper.hint is None and helper.record_history
+    helper.job=SimpleNamespace(segment_id=segment_id,pcm=pcm,
+        start_sample=start_sample,end_sample=end_sample)
+    helper.hint=hint;helper.record_history=False
+    try:
+        result=await self.request('transcribe',segment_id=segment_id,
+            audio_float32_b64=encode_pcm16(pcm),context=self.context,
+            language=policy['requested_language'],reuse_stream_prefix=False)
+        assert result['audio_processed_samples']==len(pcm)//2
+        return {'result':result,'requested_language':policy['requested_language'],
+                'acoustic_language_hint':hint,'language_policy_source':'short_causal_acoustic_snapshot'}
+    finally:
+        helper.job=helper.hint=None;helper.record_history=True
+
+
 def temporal_stream_asr_class(base_class):
     """Compose a temporal backend with pooled language evidence and an optional speech-evidence helper."""
     class TemporalStreamASR(base_class):
@@ -72,37 +106,6 @@ def temporal_stream_asr_class(base_class):
                 if self._speech_evidence is not None:await self._speech_evidence.close()
             finally:await super().close()
 
-        async def decode_partial(self,segment_id,pcm,*,start_sample,end_sample):
-            """Allow a short causal preview only when recent English hypotheses and audio evidence agree."""
-            if len(pcm)>64000:return None
-            helper=self._continuity
-            previous=helper.history[-2:]
-            if (not history_agrees(previous,2,reject_short_repetitions=True) or
-                any(r['language']!='English' for r in previous) or
-                end_sample-previous[0]['start']>6*16000):
-                return None
-            hint=await self.acoustic_language_for_window(pcm,start_sample=start_sample,end_sample=end_sample)
-            pair=hint['temporal_language_queries']
-            # A partial is not an independent utterance or a final language
-            # observation. It cannot seed or validate its own later prefix.
-            policy=copy.copy(self._temporal_language).choose(
-                pcm,pair['current'],pair['rolling'],start_sample/16,end_sample/16,
-                speech_evidence=hint.get('acoustic_speech_evidence'))
-            hint={**hint,'requested_language':policy['requested_language'],
-                  'temporal_language_policy':policy}
-            if policy['requested_language']!='English':return None
-            assert helper.job is None and helper.hint is None and helper.record_history
-            helper.job=SimpleNamespace(segment_id=segment_id,pcm=pcm,
-                start_sample=start_sample,end_sample=end_sample)
-            helper.hint=hint;helper.record_history=False
-            try:
-                result=await self.request('transcribe',segment_id=segment_id,
-                    audio_float32_b64=encode_pcm16(pcm),context=self.context,
-                    language=policy['requested_language'],reuse_stream_prefix=False)
-                assert result['audio_processed_samples']==len(pcm)//2
-                return {'result':result,'requested_language':policy['requested_language'],
-                        'acoustic_language_hint':hint,'language_policy_source':'short_causal_acoustic_snapshot'}
-            finally:
-                helper.job=helper.hint=None;helper.record_history=True
+        decode_partial = decode_short_partial
 
     return TemporalStreamASR

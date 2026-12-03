@@ -9,6 +9,49 @@ from .decoding import decode_final
 from .asr_profiles import ASR_PROFILE_VERSIONS
 
 
+async def decode_with_continuity(self,segment_id,pcm,*,start_sample,end_sample,
+                       prefetched_acoustic_hint=None,**kwargs):
+    """Bind evidence and timing to one final decode and restore request-local prefix settings
+    afterward.
+    """
+    helper=self._continuity
+    original_count=helper.count
+    original_preserve=self.preserve_acoustic_native_prefix
+    original_rollback=self.final_prefix_tokens
+    if len(pcm)>64000:self.final_prefix_tokens=self.long_final_prefix_tokens
+    selected=helper.history[-original_count:]
+    while selected and end_sample-selected[0]['start']>6*16000:selected.pop(0)
+    helper.count=max(1,len(selected))
+    helper.job=SimpleNamespace(segment_id=segment_id,pcm=pcm,
+                               start_sample=start_sample,end_sample=end_sample)
+    try:
+        hint=prefetched_acoustic_hint
+        if hint is None:hint=await helper.original_classifier(pcm)
+        helper.hint=hint
+        if helper.current_eligible(pcm):
+            # The short final may use another model: its decoder
+            # cannot retain a body prefix produced by the V15 SDK.
+            self.preserve_acoustic_native_prefix=False
+            previous=[]
+            for record in reversed(helper.history[-helper.count:]):
+                if not record['text'] or record['language']!='English' or record['samples']>32000:break
+                previous.insert(0,record)
+            if (getattr(self,'allow_recent_english_hint',True)
+                    and hint.get('requested_language') is None and hint.get('native_language_tag')=='en'
+                    and hint.get('language_probability',0)>=.5 and previous
+                    and end_sample-previous[0]['start']<=6*16000
+                    and previous[0]['start']>=helper.timeline_start):
+                hint={**hint,'requested_language':'English','original_requested_language':None,
+                      'conditioning_policy':'recent_english_asr_and_current_acoustic_english_majority'}
+        return await decode_final(self,segment_id,pcm,
+            prefetched_acoustic_hint=hint,**kwargs)
+    finally:
+        helper.job=helper.hint=None
+        helper.count=original_count
+        self.preserve_acoustic_native_prefix=original_preserve
+        self.final_prefix_tokens=original_rollback
+
+
 def continuity_asr_class(base_class):
     """Wrap a streaming backend with causal waveform history and short-English request routing."""
     class ContinuityASR(base_class):
@@ -86,47 +129,7 @@ def continuity_asr_class(base_class):
             """Pass raw received PCM to the continuity helper for sample-aligned prefix selection."""
             self._continuity.observe(raw)
 
-        async def decode_final(self,segment_id,pcm,*,start_sample,end_sample,
-                               prefetched_acoustic_hint=None,**kwargs):
-            """Bind evidence and timing to one final decode and restore request-local prefix settings
-            afterward.
-            """
-            helper=self._continuity
-            original_count=helper.count
-            original_preserve=self.preserve_acoustic_native_prefix
-            original_rollback=self.final_prefix_tokens
-            if len(pcm)>64000:self.final_prefix_tokens=self.long_final_prefix_tokens
-            selected=helper.history[-original_count:]
-            while selected and end_sample-selected[0]['start']>6*16000:selected.pop(0)
-            helper.count=max(1,len(selected))
-            helper.job=SimpleNamespace(segment_id=segment_id,pcm=pcm,
-                                       start_sample=start_sample,end_sample=end_sample)
-            try:
-                hint=prefetched_acoustic_hint
-                if hint is None:hint=await helper.original_classifier(pcm)
-                helper.hint=hint
-                if helper.current_eligible(pcm):
-                    # The short final may use another model: its decoder
-                    # cannot retain a body prefix produced by the V15 SDK.
-                    self.preserve_acoustic_native_prefix=False
-                    previous=[]
-                    for record in reversed(helper.history[-helper.count:]):
-                        if not record['text'] or record['language']!='English' or record['samples']>32000:break
-                        previous.insert(0,record)
-                    if (getattr(self,'allow_recent_english_hint',True)
-                            and hint.get('requested_language') is None and hint.get('native_language_tag')=='en'
-                            and hint.get('language_probability',0)>=.5 and previous
-                            and end_sample-previous[0]['start']<=6*16000
-                            and previous[0]['start']>=helper.timeline_start):
-                        hint={**hint,'requested_language':'English','original_requested_language':None,
-                              'conditioning_policy':'recent_english_asr_and_current_acoustic_english_majority'}
-                return await decode_final(self,segment_id,pcm,
-                    prefetched_acoustic_hint=hint,**kwargs)
-            finally:
-                helper.job=helper.hint=None
-                helper.count=original_count
-                self.preserve_acoustic_native_prefix=original_preserve
-                self.final_prefix_tokens=original_rollback
+        decode_final = decode_with_continuity
 
         async def close(self):
             """Release both backend views and discard all retained continuity audio."""

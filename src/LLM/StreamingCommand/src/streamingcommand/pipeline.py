@@ -3,6 +3,7 @@ import asyncio
 from collections import deque
 from contextlib import aclosing, suppress
 import copy
+from dataclasses import replace
 from pathlib import Path
 from ._runtime.asr_profiles import COMPACT_LORA_PROFILE, ENGLISH_POSITION_PROFILE, GLOBAL_POSITION_PROFILE, WATER_COMMAND_PROFILE
 from .config import ACOUSTIC_STOP_BACKENDS, CLARIFICATION_MODELS, StreamingConfig
@@ -282,6 +283,7 @@ class CommandStream:
         self._delivered_history = {}
         self.audio = self.commands = None
         self._stop_detector = None
+        self._acoustic_stop_inhibited = False
         self._started = self._closed = self._finished = False
         self._owns_lock = False
         self._consumer = False
@@ -295,6 +297,22 @@ class CommandStream:
     def archive(self):
         """Return the archive paths and current status once this session has started."""
         return self._archive.info()
+
+    @property
+    def acoustic_stop_inhibited(self):
+        """Whether external control has inhibited this session's acoustic stop events."""
+        return self._acoustic_stop_inhibited
+
+    def set_acoustic_stop_inhibited(self, inhibited: bool):
+        """Toggle event dispatch explicitly on this session's event loop."""
+        if type(inhibited) is not bool:
+            raise TypeError("Acoustic stop inhibition requires a boolean")
+        if self._acoustic_stop_inhibited == inhibited:
+            return
+        self._acoustic_stop_inhibited = inhibited
+        if not inhibited and self._stop_detector is not None:
+            self._stop_detector.reset_decision()
+        self._archive.event({"type": "session.acoustic_stop_inhibited", "inhibited": inhibited})
 
     async def __aenter__(self):
         """Start this audio session before accepting PCM from its caller."""
@@ -325,7 +343,8 @@ class CommandStream:
                                    "archive": self.archive})
         self._archive.event({"type": "session.opened", "source": self._source, "status": self.owner.info()})
         try:
-            from ._runtime.streaming import StreamingSession
+            from ._runtime.streaming import StreamingSession, make_vad
+            from ._runtime.acoustic_vad import AcousticGateVAD, DEFAULT_GATE_CONFIG
             from ._runtime.endpoint_commit_bounded import BoundedYueEndpointCommitSession
             from ._runtime.endpoint_mixed_pause import ClosedUtteranceEndpointSession, MixedLeadInEndpointSession
             from ._runtime.session_profiles import endpoint_policy
@@ -342,8 +361,27 @@ class CommandStream:
                 kind = MixedLeadInEndpointSession
             if commit_policy.get("endpoint_closure_veto"):
                 kind = ClosedUtteranceEndpointSession
+            spec = self.owner.config.asr
+            vad = self.vad
+            if vad is None and (spec.vad_relative_drop_db is not None or spec.vad_highpass_hz is not None):
+                gate = getattr(self.owner.asr, 'vad_gate_config', DEFAULT_GATE_CONFIG)
+                confirm = (gate.relative_confirm_frames if spec.vad_relative_confirm_frames is None
+                           else spec.vad_relative_confirm_frames)
+                vad = AcousticGateVAD(make_vad(2), replace(gate, relative_drop_db=spec.vad_relative_drop_db,
+                    relative_confirm_frames=confirm,
+                    sidechain_highpass_hz=spec.vad_highpass_hz))
+            draft_timing = {}
+            if spec.preview_mode == 'cpu_draft':
+                draft_timing = dict(first_preview_ms=spec.first_preview_ms, preview_interval_ms=spec.preview_interval_ms,
+                                    preview_window_ms=spec.preview_window_ms)
+            adaptive_endpoint = {}
+            if spec.adaptive_quiet_endpoint and commit_policy['name'] == 'fixed_vad_lookahead':
+                adaptive_endpoint['adaptive_quiet_endpoint'] = True
+                commit_policy.update(adaptive_observer_ms=0, adaptive_turn_range_ms=[1100, 1600])
             self.audio = kind(self.owner.asr, self._transcript, interval_ms=self.interval_ms,
-                endpoint_ms=self.endpoint_ms, max_segment_ms=self.max_segment_ms, vad=self.vad)
+                endpoint_ms=self.endpoint_ms, max_segment_ms=self.max_segment_ms, vad=vad,
+                preview_mode=spec.preview_mode, **draft_timing, **adaptive_endpoint,
+                endpoint_lookahead_ms=commit_policy.get("endpoint_lookahead_ms", 0))
             if self._archive.audio_enabled and self._archive.events_enabled:
                 self.audio.observe_final_input = self._archive.asr_input
             stop_backend = self.owner.acoustic_stop_backend
@@ -358,9 +396,16 @@ class CommandStream:
             self._started = True
             await self._emit({"type": "session.started", "sample_rate": 16000, "implementation": "streamingcommand",
                               "interval_ms": self.interval_ms, "endpoint_ms": self.endpoint_ms,
+                              "preview_mode": self.audio.preview_mode,
+                              "first_partial_ms": self.audio.first_partial_ms if spec.preview_mode == "standard" else None,
+                              **draft_timing,
+                              "command_parse_partials": (self.commands is not None and spec.preview_mode != 'cpu_draft'
+                                                         and self.owner.config.command.parse_partials),
                               "max_segment_ms": self.max_segment_ms, "endpoint_commit": commit_policy,
                               "recognition_logic": logic, "acoustic_stop": stop_backend != "off",
-                              "acoustic_stop_backend": stop_backend})
+                              "acoustic_stop_backend": stop_backend,
+                              "acoustic_stop_inhibited": self.acoustic_stop_inhibited,
+                              "vad": getattr(self.audio.vad, 'description', None)})
             self._archive.event({"type": "session.settings",
                                  "candidates": self.commands.candidates if self.commands else self.candidates,
                                  "history": self.commands.history if self.commands else self.history})
@@ -383,7 +428,7 @@ class CommandStream:
 
     def _detect_stop(self, frame, end_sample):
         match = self._stop_detector.step(frame)
-        if match is None:
+        if match is None or self.acoustic_stop_inhibited:
             return False
         if len(self._priority) >= self.queue.maxsize:
             raise BufferError("Event consumer cannot keep up with acoustic stop intents")
@@ -419,11 +464,15 @@ class CommandStream:
 
     async def _transcript(self, event):
         """Publish an ASR update and pass eligible transcript events to the command scheduler."""
+        if event.get("is_draft"):
+            await self._emit(event)
+            return
         if self.owner.asr.status.get('asr_profile') in (WATER_COMMAND_PROFILE, ENGLISH_POSITION_PROFILE,
                                                        GLOBAL_POSITION_PROFILE, COMPACT_LORA_PROFILE):
             event = filter_transcript(event)
         await self._emit(event)
-        if self.commands and event.get("type") in {"transcript.partial", "transcript.final"}:
+        if self.commands and (event.get("type") == "transcript.final" or
+                              self.owner.config.command.parse_partials and event.get("type") == "transcript.partial"):
             self.commands.submit(event)
 
     async def feed(self, pcm):

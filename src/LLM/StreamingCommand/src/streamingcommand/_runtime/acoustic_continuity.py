@@ -10,7 +10,7 @@ class CausalContinuity:
     No command recognition, word matching, confidence from reference answers,
     future audio, second ASR pass, or generated-text editing is used.
     """
-    def __init__(self, backend, count=2, minimum_active_span_ms=0):
+    def __init__(self, backend, count=2, minimum_active_span_ms=0, *, attach=True):
         """Retain the backend's original hooks and attach a bounded recent-audio and hypothesis history."""
         self.backend = backend
         self.count = count
@@ -31,8 +31,10 @@ class CausalContinuity:
         self.hint = None
         self.original_request = backend.request
         self.original_classifier = backend.acoustic_language_for_final
-        backend.request = self.request
-        backend.acoustic_language_for_final = self.classify
+        self.structured_requests = not attach
+        if attach:
+            backend.request = self.request
+            backend.acoustic_language_for_final = self.classify
 
     def reset(self):
         """Clear buffered PCM, absolute sample offsets, and recent hypotheses at a session boundary."""
@@ -147,9 +149,16 @@ class CausalContinuity:
             audit['minimum_active_span_ms']=self.minimum_active_span_ms
         if previous:
             prefix=' '.join(r['text'] for r in previous)
-            kwargs.update(context='__PHONO_ACOUSTIC_PREFIX__'+json.dumps(
-                {'context':self.backend.context,'previous_asr_text':prefix},ensure_ascii=False),
-                audio_float32_b64=encode_pcm16(source),language='English',reuse_stream_prefix=False)
+            context = self.backend.context
+            if self.structured_requests:
+                kwargs['previous_asr_text'] = prefix
+                kwargs.pop('arbitration', None)
+                kwargs.pop('domain_prior', None)
+            else:
+                context = '__PHONO_ACOUSTIC_PREFIX__' + json.dumps(
+                    {'context': context, 'previous_asr_text': prefix}, ensure_ascii=False)
+            kwargs.update(context=context, audio_float32_b64=encode_pcm16(source),
+                          language='English', reuse_stream_prefix=False)
             audit.update(previous_ids=[r['id'] for r in previous],previous_asr_text=prefix,
                          model_start_sample=previous[0]['start'],model_end_sample=job.end_sample,
                          model_pcm_sha256=hashlib.sha256(source).hexdigest(),

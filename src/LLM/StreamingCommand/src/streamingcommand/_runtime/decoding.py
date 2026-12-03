@@ -66,7 +66,8 @@ async def decode_final(asr, segment_id, pcm, *, on_probe=None, should_retry=None
     kwargs = dict(segment_id=segment_id, audio_float32_b64=audio,
                   context=context)
     if request_policy is not None:
-        kwargs.update({key: request_policy[key] for key in ('model_variant', 'reuse_stream_prefix')
+        kwargs.update({key: request_policy[key] for key in ('model_variant', 'reuse_stream_prefix',
+                                                           'domain_prior', 'arbitration')
                        if key in request_policy})
     if (language_source == "same_segment_native_streaming_language" and hint_outside_domain
             and getattr(asr, "out_of_domain_fallback", None) == 'whisper'

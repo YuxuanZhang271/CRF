@@ -53,7 +53,7 @@ python example/live_recognize.py
 
 ## 选择模型和候选
 
-两个样板都显式读取 [example/settings.json](example/settings.json)，默认加载 V25 ASR、挤水 LoRA step 12 和粤语声学资源、Clarification step 336，以及 CPU 急停 `timing-blend-25`。首次空缓存需要下载约 **11.6 GB**，也可以提前下载并校验。 [从 Hugging Face 下载固定版本 JSON](https://huggingface.co/humoiww/PhonoCommand-ASR/resolve/d6316657f2832638692f3f04c591208bbb19e1d4/releases/20261130-v25/streamingcommand.json)
+两个样板都显式读取 [example/settings.json](example/settings.json)，默认启用 CPU SenseVoice 草稿和 14 dB 近场门控。发布配置加载 V25 ASR、挤水 LoRA step 12 和粤语声学资源、Clarification step 336，以及 CPU 急停 `crf-full-corpus-1000`。配置可另存到任意目录，按固定提交自动下载并校验全部九项资源。首次空缓存约需 **11.6 GB**。
 
 ```bash
 streaming-command --config example/settings.json download

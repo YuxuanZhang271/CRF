@@ -14,24 +14,29 @@ PROFILES = ('control', 'domain_auto', 'prior05', 'prior10', 'prior20', 'prior30'
             'legacy_prior20', 'cantonese_prior20', 'english_glossary_prior20')
 
 
-def policy(profile, *, pcm, acoustic_hint, language, context):
-    """Build a fixed bilingual vocabulary prior only when current or rolling evidence supports Cantonese."""
-    if profile not in PROFILES:
-        raise ValueError(profile)
-    if profile == 'control' or language == 'English' or not 0 < len(pcm) <= 128000:
-        return None
+def eligible(pcm, acoustic_hint, language):
+    """Check whether the causal audio evidence supports a bilingual vocabulary prior."""
+    if language == 'English' or not 0 < len(pcm) <= 128000:
+        return False
     hint = acoustic_hint or {}
     pair = hint.get('temporal_language_queries') or {}
     current = pair.get('current') or hint
     rolling = pair.get('rolling') or {}
     evidence = hint.get('acoustic_speech_evidence')
     if evidence is not None and not evidence['speech_confirmed']:
-        return None
+        return False
     ct, cp = current.get('native_language_tag'), current.get('language_probability', 0)
     rt, rp = rolling.get('native_language_tag'), rolling.get('language_probability', 0)
     if rt == 'en' and rp >= .5:
-        return None
-    if not ((ct == 'yue' and cp >= .5) or (rt == 'yue' and rp >= .8 and cp < .95)):
+        return False
+    return (ct == 'yue' and cp >= .5) or (rt == 'yue' and rp >= .8 and cp < .95)
+
+
+def policy(profile, *, pcm, acoustic_hint, language, context):
+    """Build a fixed bilingual vocabulary prior only when current or rolling evidence supports Cantonese."""
+    if profile not in PROFILES:
+        raise ValueError(profile)
+    if profile == 'control' or not eligible(pcm, acoustic_hint, language):
         return None
     domain = context if profile == 'legacy_prior20' else (
         ENGLISH_GLOSSARY if profile == 'english_glossary_prior20' else GLOSSARY)

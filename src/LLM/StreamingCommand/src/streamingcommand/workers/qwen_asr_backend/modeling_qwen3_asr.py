@@ -1225,6 +1225,7 @@ class Qwen3ASRThinkerForConditionalGeneration(Qwen3ASRPreTrainedModelForConditio
         labels=None,
         use_cache=None,
         cache_position=None,
+        logits_to_keep: int = 0,
         **kwargs,
     ) -> Union[tuple, Qwen3ASRThinkerCausalLMOutputWithPast]:
         r"""
@@ -1240,6 +1241,8 @@ class Qwen3ASRThinkerForConditionalGeneration(Qwen3ASRPreTrainedModelForConditio
             Labels for computing the masked language modeling loss. Indices should either be in `[0, ...,
             config.vocab_size]` or -100 (see `input_ids` docstring). Tokens with indices set to `-100` are ignored
             (masked), the loss is only computed for the tokens with labels in `[0, ..., config.vocab_size]`.
+        logits_to_keep (`int`, *optional*, defaults to 0):
+            Number of trailing positions to project. Zero or a labeled forward projects every position.
         """
 
         if inputs_embeds is None:
@@ -1293,6 +1296,8 @@ class Qwen3ASRThinkerForConditionalGeneration(Qwen3ASRPreTrainedModelForConditio
         )
 
         hidden_states = outputs[0]
+        if logits_to_keep and labels is None:
+            hidden_states = hidden_states[:, -logits_to_keep:, :]
         logits = self.lm_head(hidden_states)
 
         loss = None
@@ -1417,6 +1422,10 @@ class Qwen3ASRForConditionalGeneration(Qwen3ASRPreTrainedModel, GenerationMixin)
         for key, value in shared_kwargs.items():
             if key not in thinker_kwargs:
                 thinker_kwargs[key] = value
+        # GenerationMixin defaults to one logit position when it sees this
+        # keyword in forward. Keep established native behavior when the
+        # portable worker has not opted in.
+        thinker_kwargs.setdefault("logits_to_keep", 0)
 
         thinker_result = self.thinker.generate(input_ids=input_ids, return_dict_in_generate=True, **thinker_kwargs)
 

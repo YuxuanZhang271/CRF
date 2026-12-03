@@ -42,6 +42,15 @@ class ASRConfig:
     compatibility_lock_file: str | None = None
     lora_weights: str | None = None
     lora_sha256: str | None = None
+    prompt_echo_guard: bool = True
+    preview_mode: str = "standard"
+    first_preview_ms: int = 520
+    preview_interval_ms: int = 440
+    preview_window_ms: int = 3200
+    vad_relative_drop_db: float | None = None
+    vad_relative_confirm_frames: int | None = None
+    vad_highpass_hz: float | None = None
+    adaptive_quiet_endpoint: bool = False
 
     def __post_init__(self):
         """Check that the ASR backend exists and that the profile uses a single engine."""
@@ -49,6 +58,31 @@ class ASRConfig:
             raise ValueError("ASR backend must be native, vllm, vllm-builtin or fake")
         if self.profile == "v15-speech-aware-dual":
             raise ValueError("Parallel ASR engines are unsupported; use v15-speech-aware")
+        if type(self.prompt_echo_guard) is not bool:
+            raise ValueError("asr.prompt_echo_guard must be a boolean")
+        if self.preview_mode not in ("standard", "off", "cpu_draft"):
+            raise ValueError("asr.preview_mode must be standard, off or cpu_draft")
+        if self.preview_mode == "cpu_draft" and self.profile and (
+                self.profile != COMPACT_LORA_PROFILE or self.backend != "native"):
+            raise ValueError("asr.preview_mode=cpu_draft requires native v25-compact-lora")
+        for value, bounds, field_name in (
+            (self.first_preview_ms, (20, 6000), "first_preview_ms"),
+            (self.preview_interval_ms, (20, 6000), "preview_interval_ms"),
+            (self.preview_window_ms, (1000, 6000), "preview_window_ms"),
+        ):
+            if type(value) is not int or not bounds[0] <= value <= bounds[1]:
+                raise ValueError(f"Invalid asr.{field_name}")
+        if self.vad_relative_drop_db is not None and (
+                type(self.vad_relative_drop_db) not in (int, float) or not 0 < self.vad_relative_drop_db <= 40):
+            raise ValueError("asr.vad_relative_drop_db must be in (0, 40]")
+        if self.vad_relative_confirm_frames is not None and (
+                type(self.vad_relative_confirm_frames) is not int or not 0 <= self.vad_relative_confirm_frames <= 20):
+            raise ValueError("asr.vad_relative_confirm_frames must be in [0, 20]")
+        if self.vad_highpass_hz is not None and (
+                type(self.vad_highpass_hz) not in (int, float) or not 20 <= self.vad_highpass_hz <= 300):
+            raise ValueError("asr.vad_highpass_hz must be in [20, 300]")
+        if type(self.adaptive_quiet_endpoint) is not bool:
+            raise ValueError("asr.adaptive_quiet_endpoint must be a boolean")
         if self.lora_weights is not None or self.lora_sha256 is not None:
             if (not isinstance(self.lora_weights, str) or not self.lora_weights.strip()
                     or not isinstance(self.lora_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", self.lora_sha256)):
@@ -78,13 +112,20 @@ class CommandConfig:
     acoustic_stop: bool = True
     acoustic_stop_backend: str = "template"
     acoustic_stop_templates: str | None = None
+    acoustic_stop_same_keyword_cooldown_ms: int = 0
+    parse_partials: bool = True
 
     def __post_init__(self):
         """Validate inline candidates and require a single candidate source."""
         if type(self.acoustic_stop) is not bool:
             raise ValueError("command.acoustic_stop must be a boolean")
+        if type(self.parse_partials) is not bool:
+            raise ValueError("command.parse_partials must be a boolean")
         if self.acoustic_stop_backend not in ACOUSTIC_STOP_BACKENDS:
             raise ValueError("command.acoustic_stop_backend must be template or zipformer")
+        cooldown = self.acoustic_stop_same_keyword_cooldown_ms
+        if type(cooldown) is not int or cooldown < 0:
+            raise ValueError("command.acoustic_stop_same_keyword_cooldown_ms must be a nonnegative integer")
         if self.candidates is not None and self.candidates_file is not None:
             raise ValueError("Choose either command.candidates or command.candidates_file")
         if self.candidates is not None:

@@ -47,9 +47,81 @@
           "sha256": "62d75d4373d6fadeaeceb17f2e0479a6b008e3d10fc61702079c3887c0b8e39f",
           "size": 11367855
         }
+      },
+      "crf-full-corpus-1000": {
+        "zipformer-start-tail.onnx": {
+          "sha256": "6a29c58f743656aec30ad39a84f5c4f0e504460ac5c50b017c93c0043462d32b",
+          "size": 11367855
+        }
+      },
+      "stop-redesign-general-agc": {
+        "zipformer-start-tail.onnx": {
+          "sha256": "a62220020cd3c720d3e707772dc542a3b1986204148e23fdf356e1473cb25c79",
+          "size": 11367543
+        }
+      },
+      "stop-redesign-general-full": {
+        "zipformer-start-tail.onnx": {
+          "sha256": "63fe71685128e40a37e06f7f52a348994309a2978d5b7c2696568bc0ceffa82a",
+          "size": 11367543
+        }
+      },
+      "stop-redesign-all-agc": {
+        "zipformer-start-tail.onnx": {
+          "sha256": "693dedbe275400d5de7432ccaee3a6c5af0d027a6edb946b460dc7aa759c78d0",
+          "size": 11367543
+        }
+      },
+      "stop-redesign-mean-agc": {
+        "zipformer-start-tail.onnx": {
+          "sha256": "8c9b3ec4bd41d0c7d0d5bc08c8e5bd814d36c641fa3ba70f628bb039ca3c4a94",
+          "size": 11367543
+        }
+      },
+      "stop-connected-raw-20261202": {
+        "zipformer-start-tail.onnx": {
+          "sha256": "3407e34080594b8d580b5261b7dc5e587f856c071bd4e671b0801f1a79520277",
+          "size": 11367542
+        }
+      },
+      "stop-connected-slow-agc-20261202": {
+        "zipformer-start-tail.onnx": {
+          "sha256": "17c5d6d465e1a9c83f22278b6e9ed2ba67caf4ac21e4f1c3898bdea4fd03ef43",
+          "size": 11367547
+        }
       }
     },
-    "variant": "timing-blend-25"
+    "variant": "timing-blend-25",
+    "published_revisions": {
+      "b6946858bafe3bb053117bccbdd423edc7a03eef": {
+        "repo_id": "humoiww/PhonoCommand-Stop-KWS",
+        "revision": "b6946858bafe3bb053117bccbdd423edc7a03eef",
+        "prefix": "releases/20261203-streamingcommand/crf-full-corpus-1000/",
+        "variant": "crf-full-corpus-1000",
+        "files": {
+          "KWS_PROFILE.json": {
+            "size": 312,
+            "sha256": "3a8501073fee1aba437e2327b5ab23f8d8e19982eb86919e208653364bee84ec"
+          },
+          "LICENSE": {
+            "size": 11544,
+            "sha256": "bbedc3fda3305820b977265f01b8619d87570a6739de3a5582c3464840f1e57a"
+          },
+          "README.md": {
+            "size": 352,
+            "sha256": "c055b12cc809980718e452b02ab51e51164ee08f34ca290ebceee49688129c99"
+          },
+          "zipformer-start-tail.onnx": {
+            "size": 11367855,
+            "sha256": "6a29c58f743656aec30ad39a84f5c4f0e504460ac5c50b017c93c0043462d32b"
+          },
+          "MANIFEST.json": {
+            "size": 641,
+            "sha256": "d6b77dbf0807f0a7e5338ed8b45b377b644c4cee991d59180e81801c110f9a24"
+          }
+        }
+      }
+    }
   },
   "asr-base": {
     "repo_id": "Qwen/Qwen3-ASR-1.7B",

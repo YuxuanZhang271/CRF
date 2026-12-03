@@ -64,13 +64,15 @@ if __name__ == "__main__":
 
 发布配置使用 Zipformer。旧版 `template` 模式需要通过 `command.acoustic_stop_templates` 指定外部模板文件。每种停止词使用两条声音参考，比较一段发音的频谱和相对能量变化。`acoustic_match.distance` 是两条参考中较大的归一化距离，触发时至多为 1。
 
-安装 `streamingcommand[zipformer-stop]` 后，可设置 `command.acoustic_stop_backend="zipformer"`。发布配置使用 `timing-blend-25`。SDK 按 `models.acoustic-stop` 查找模型，校验大小和 SHA-256 后加载到 CPU。每次录音使用独立的流式缓存。输入为 16 kHz 单声道 PCM16，每 20 ms 接收一次，Zipformer 每 160 ms 输出一次分数。英文 `stop` 阈值为 0.35，中文「停」为 0.95。此模式的事件包含 `acoustic_stop_backend="zipformer"` 与 `acoustic_match` 中的标签、分数、阈值和模型 ID。模型提供触发时刻，事件不填写估计的起音时间。
+安装 `streamingcommand[zipformer-stop]` 后，可设置 `command.acoustic_stop_backend="zipformer"`。发布配置使用 `crf-full-corpus-1000`。SDK 按 `models.acoustic-stop` 查找模型，校验大小和 SHA-256 后加载到 CPU。每次录音使用独立的流式缓存。输入为 16 kHz 单声道 PCM16，每 20 ms 接收一次，Zipformer 每 160 ms 输出一次分数。英文 `stop` 阈值为 0.35，中文「停」为 0.95。此模式的事件包含 `acoustic_stop_backend="zipformer"` 与 `acoustic_match` 中的标签、分数、阈值和模型 ID。模型提供触发时刻，事件不填写估计的起音时间。
 
 声音急停会丢弃包里的旧命令请求和晚到结果，并保留此前已发出的命令历史。ASR 转写仍可用于显示和诊断。所有停止命令都不写入 H1。需要关闭声音触发时，在 JSON 中设置 `"command": {"acoustic_stop": false}`，并保留原有 command 配置字段。
 
 会话空闲时可调用 `await sdk.switch_acoustic_stop("zipformer")` 切换后续会话的检测器，也接受 `"template"` 和 `"off"`。当前模式由 `sdk.acoustic_stop_backend` 返回。首次切换到 Zipformer 时加载模型，随后复用已加载的模型。
 
-[发布配置](../src/streamingcommand/assets/presets/huggingface-release.json)已填写权重仓库和固定提交。在线时可在首次启用 Zipformer 时自动下载，也可用下方命令提前下载这一项。已有缓存可以离线使用。本地 `timing-blend-25` 可配置为 `{"source":"local","path":"模型所在目录","variant":"timing-blend-25"}`，目录内应有 `zipformer-start-tail.onnx`。
+每次打开 `session = sdk.session(...)`，只读属性 `session.acoustic_stop_inhibited` 初始为 `False`。外部控制系统可在会话的事件循环上同步调用 `session.set_acoustic_stop_inhibited(True)` 暂停声学急停派发。检测器继续接收 PCM。调用 `session.set_acoustic_stop_inhibited(False)` 后，下一次达到阈值的出分可立即抢占。Zipformer 的可选配置 `command.acoustic_stop_same_keyword_cooldown_ms` 默认是 0，正整数只抑制同词首触发之后、冷却期内的重复上升沿。
+
+[发布配置](../src/streamingcommand/assets/presets/huggingface-release.json)已填写权重仓库和固定提交。在线时可在首次启用 Zipformer 时自动下载，也可用下方命令提前下载这一项。已有缓存可以离线使用。本地 `crf-full-corpus-1000` 可配置为 `{"source":"local","path":"模型所在目录","variant":"crf-full-corpus-1000"}`，目录内应有 `zipformer-start-tail.onnx`。
 
 ```bash
 streaming-command --config src/streamingcommand/assets/presets/huggingface-release.json download acoustic-stop
@@ -98,7 +100,7 @@ SDK 在排队前归档 `origin="emitted"` 的事件。被急停过滤的排队�
 
 | 配置范例 | 适合谁 |
 | --- | --- |
-| [示例 settings.json](../example/settings.json) | 用两个 Python 样板直接运行。固定 Hugging Face 上的 V25 ASR、step 336 Clarification 和 `timing-blend-25` 急停。 |
+| [示例 settings.json](../example/settings.json) | 用两个 Python 样板直接运行。固定 Hugging Face 上的 V25 ASR、step 336 Clarification 和 `crf-full-corpus-1000` 急停。 |
 | [本地最新测试版](../src/streamingcommand/assets/presets/local-latest.json) | 权重已在本地。复制后把各项 `path` 改成自己的实际目录。 |
 | [Hugging Face 发布版](../src/streamingcommand/assets/presets/huggingface-release.json) | 从远端加载到其他项目。JSON 列出每项资源的 URL 和 40 位提交 SHA。 |
 | [随包配置模板](../src/streamingcommand/assets/settings.json) | 复制后填写需要的模型和参数，并显式传给识别器。 |
@@ -219,20 +221,30 @@ I 和 T 至少各含一个值，每组里的名称应非空、唯一。P 非空�
 | --- | --- |
 | `models` | 为每项资源选择远端仓库、本地目录或打包权重，见[模型来源](#指定模型来源)。 |
 | `asr.backend`、`asr.device` | 默认 `native`、`auto`。`auto` 选择第一张可见 CUDA 卡（`cuda:0`），CUDA 不可用时选择 CPU。可用 `cpu` 或 `cuda:N` 显式指定设备，N 按调用进程的 CUDA 可见列表编号。也支持需要兼容 CUDA 环境的 `vllm`、`vllm-builtin` 和用于协议测试的 `fake`。 [Windows 与 vLLM](../docs/VLLM_WINDOWS.md) |
-| `asr.profile` | 启用真实 ASR 时必填。可选 `v19-yue-pause-closure`（实验）、`v18-yue-mixed-pause`（实验）、`v17-yue-precision`、`v15-canto-commit`、`v15`、`v15-realtime`、`v15-continuity`、`v15-temporal`、`v15-temporal-stream`、`v15-speech-aware`。 |
+| `asr.profile` | 启用真实 ASR 时必填。示例和发布配置使用 `v25-compact-lora`。旧版可选档位见 `ASR_PROFILES`。 |
 | `asr.python`、`asr.expected_gpu_uuid`、`asr.warmup` | 可指定 ASR worker 的解释器和预期 GPU，默认在启动时预热。 |
 | `asr.model_dir`、`asr.alternate_model_dir`、`asr.language_model_dir`、`asr.speech_model_dir` | 直接指定 ASR 主模型、参考基座、语种模型和 VAD 的本地目录。 |
 | `asr.compatibility_lock_file` | 与已有 POSIX 部署共用的额外 ASR 锁路径，可选。 |
+| `asr.prompt_echo_guard` | V25 native 默认启用，可设为 `false` 做对照。检测强制英语短音窗中按原顺序大段复读提示词的输出。命中时对外转写为空，已生成的原始解码和 `prompt_echo` 证据保留在事件中。 |
+| `asr.preview_mode` | V25 发布配置使用 `cpu_draft`，复用 CPU SenseVoice 的空闲 worker 发送草稿。草稿事件为 `transcript.partial`，`is_draft=true`、`preview_source="cpu_sensevoice_draft"`。`standard` 使用流式预览，`off` 只在端点提交定稿。 |
+| `asr.first_preview_ms`、`asr.preview_interval_ms`、`asr.preview_window_ms` | CPU 草稿默认在检测到说话 520 ms 后尝试，间隔 440 ms，音频窗最长 3200 ms。 |
+| `asr.vad_relative_drop_db`、`asr.vad_highpass_hz` | 发布配置使用 14 dB 近场相对电平门控，可设为 `null` 关闭。因果高通默认关闭，只处理 VAD 侧链。Qwen 和声音急停接收原始 PCM。 |
+| `asr.vad_relative_confirm_frames` | 近场门控启用时所需的弱声确认帧数，每帧 20 ms。省略或设为 `null` 时使用 16 帧，在最近 18 帧内确认。可设为 0–20，0 直接应用相对门槛。 |
+| `asr.adaptive_quiet_endpoint` | V25 固定端点的可选早提交。跨度 1.1–1.6 s 且有连续清晰静音的段可提前 60 ms 提交，仍保留 240 ms 原始尾音。默认 `false`。 |
+| `command.parse_partials` | V25 配置设为 `false`，只解析定稿。CPU 草稿只用于展示。已启用的声音急停由独立检测器触发。 |
 | `command.enabled`、`command.model`、`command.device` | 命令解析默认启用，模型 ID 必填。设备默认 `auto`，与 ASR 使用相同规则。 |
 | `command.candidates`、`command.candidates_file`、`command.candidate_profiles_dir` | 内嵌候选、候选文件、或候选配置目录，见[更换候选](#更换候选)。 |
 | `command.recognition_logic` | 默认 `original`。澄清模型可选 `semantic-pair`，比较本段与相邻未执行片段拼接后的命令。 |
 | `command.python`、`command.base_model_dir`、`command.checkpoint` | 可指定命令 worker 解释器、模型基座和 checkpoint 目录。 |
 | `command.use_cuda_graphs`、`command.expected_gpu_uuid` | CUDA 图默认启用，预期 GPU 身份可选。 |
 | `interval_ms`、`endpoint_ms`、`max_segment_ms` | 默认 800、240、16000 毫秒，分别是流式更新间隔、定稿静音阈值和单段最长时长。 |
+| V25 默认端点 | 额外观察 60 ms，连续静音达到 300 ms 时提交 240 ms 尾窗。观察阶段仍逐帧运行配置的声音急停检测器。 |
 | `event_queue_size`、`max_pending_audio_ms` | 默认 256 个事件、30000 毫秒音频，对积压设置上限。 |
 | `cache_dir`、`logs_dir`、`offline` | 用于改变缓存位置、日志目录和离线模式，`offline` 默认为 `false`。 |
 | `recording.events`、`recording.enabled` | 分别控制事件归档和输入 WAV，默认 `true`、`false`。也可用 `RecordingConfig(events=..., enabled=...)`。 |
 | `recording.root_dir` | 归档根目录，默认在日志目录下的 `recordings` 中。 |
+
+V25 native CUDA 默认仅投影 prefill 末位、在静音期预选权重库，并用 CUDA Graph 解码仅带词表 prior 的请求。设定 `PHONO_NATIVE_LAST_LOGIT_ONLY=0`、`PHONO_NATIVE_BANK_LOOKAHEAD=0` 或 `PHONO_NATIVE_BIAS_GRAPH=0` 可关闭对应优化。带 prior 的 Graph 依赖末位投影和已启用的 CUDA Graph。通用 eager 兜底默认关闭，可用 `PHONO_NATIVE_EAGER_FALLBACK=1` 做对照。
 
 `v18-yue-mixed-pause` 使用 V15 的 ASR 解码。在近期有粤语声学证据、短片段符合粤英混说条件时，静音端点最多延到 360 ms。设为默认 240 ms 时，触发段的额外静音等待上限为 120 ms。等候期间继续收音，接上后以同一个音频窗做一次定稿解码。`session.started.endpoint_commit` 会报告条件等待上限。
 

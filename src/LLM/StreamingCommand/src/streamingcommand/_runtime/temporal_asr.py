@@ -5,6 +5,58 @@ from .asr_profiles import ASR_PROFILE_VERSIONS
 from .temporal_language import TemporalLanguage
 
 
+async def acoustic_language_for_window(self,raw,*,start_sample,end_sample):
+    """Evaluate current and rolling audio windows and return their causal language hints."""
+    # Snapshot at submission: only the specified received samples enter
+    # the query, even when a large feed packet contains newer audio.
+    helper=self._continuity
+    start=max(helper.timeline_start,end_sample-self.language_rolling_samples)
+    a,b=(start-helper.timeline_start)*2,(end_sample-helper.timeline_start)*2
+    assert 0<=a<=b<=len(helper.timeline)
+    assert end_sample-start_sample==len(raw)//2
+    rolling=bytes(helper.timeline[a:b])
+    speech_helper=getattr(self,'_speech_evidence',None)
+    speech_evidence=None
+    if len(raw)<=64000 and getattr(self,'parallel_language_queries',False):
+        queries=[helper.original_classifier(raw),helper.original_classifier(rolling)]
+        if speech_helper is not None:queries.append(speech_helper.classify(raw))
+        answers=await asyncio.gather(*queries)
+        current,previous=answers[:2]
+        if speech_helper is not None:speech_evidence=answers[2]
+    else:
+        current=await helper.original_classifier(raw)
+        previous=None
+    pair={'current_start_sample':start_sample,'current_end_sample':end_sample,
+          'rolling_start_sample':start,'rolling_end_sample':end_sample,
+          'rolling_pcm_sha256':hashlib.sha256(rolling).hexdigest(),
+          'current':current,'rolling':None,'future_audio_used':False}
+    if len(raw)<=64000:
+        pair['rolling']=(previous if previous is not None else
+                         await helper.original_classifier(rolling))
+    return {**current,'temporal_language_queries':pair,
+            'acoustic_speech_evidence':speech_evidence}
+
+async def final_language_hint(self, pcm, *, start_sample, end_sample, prefetched_acoustic_hint):
+    """Choose the final language from the same causal acoustic observations."""
+    hint=prefetched_acoustic_hint
+    if hint is None or 'temporal_language_queries' not in hint:
+        hint=await self.acoustic_language_for_window(pcm,start_sample=start_sample,end_sample=end_sample)
+    return condition_final_hint(self._temporal_language, pcm, start_sample, end_sample, hint)
+
+
+def condition_final_hint(policy, pcm, start_sample, end_sample, hint):
+    """Apply the existing language conditions using the supplied temporal state."""
+    pair=hint['temporal_language_queries']
+    assert pair['current_start_sample']==start_sample and pair['current_end_sample']<=end_sample
+    if len(pcm)<=64000:
+        decision=policy.choose(pcm,pair['current'],pair['rolling'],
+            start_sample/16,end_sample/16,
+            speech_evidence=hint.get('acoustic_speech_evidence'))
+        hint={**hint,'requested_language':decision['requested_language'],
+              'temporal_language_policy':decision}
+    return hint
+
+
 def temporal_asr_class(base_class):
     """Extend the continuity backend with current and rolling acoustic language evidence."""
     class TemporalASR(base_class):
@@ -32,53 +84,15 @@ def temporal_asr_class(base_class):
             super().begin_audio_session()
             self._temporal_language=TemporalLanguage()
 
-        async def acoustic_language_for_window(self,raw,*,start_sample,end_sample):
-            """Evaluate current and rolling audio windows and return their causal language hints."""
-            # Snapshot at submission: only the specified received samples enter
-            # the query, even when a large feed packet contains newer audio.
-            helper=self._continuity
-            start=max(helper.timeline_start,end_sample-self.language_rolling_samples)
-            a,b=(start-helper.timeline_start)*2,(end_sample-helper.timeline_start)*2
-            assert 0<=a<=b<=len(helper.timeline)
-            assert end_sample-start_sample==len(raw)//2
-            rolling=bytes(helper.timeline[a:b])
-            speech_helper=getattr(self,'_speech_evidence',None)
-            speech_evidence=None
-            if len(raw)<=64000 and getattr(self,'parallel_language_queries',False):
-                queries=[helper.original_classifier(raw),helper.original_classifier(rolling)]
-                if speech_helper is not None:queries.append(speech_helper.classify(raw))
-                answers=await asyncio.gather(*queries)
-                current,previous=answers[:2]
-                if speech_helper is not None:speech_evidence=answers[2]
-            else:
-                current=await helper.original_classifier(raw)
-                previous=None
-            pair={'current_start_sample':start_sample,'current_end_sample':end_sample,
-                  'rolling_start_sample':start,'rolling_end_sample':end_sample,
-                  'rolling_pcm_sha256':hashlib.sha256(rolling).hexdigest(),
-                  'current':current,'rolling':None,'future_audio_used':False}
-            if len(raw)<=64000:
-                pair['rolling']=(previous if previous is not None else
-                                 await helper.original_classifier(rolling))
-            return {**current,'temporal_language_queries':pair,
-                    'acoustic_speech_evidence':speech_evidence}
+        acoustic_language_for_window = acoustic_language_for_window
 
         async def decode_final(self,segment_id,pcm,*,start_sample,end_sample,
                                prefetched_acoustic_hint=None,**kwargs):
             """Select a language condition from acoustic evidence and carry its audit record into final
             decoding.
             """
-            hint=prefetched_acoustic_hint
-            if hint is None or 'temporal_language_queries' not in hint:
-                hint=await self.acoustic_language_for_window(pcm,start_sample=start_sample,end_sample=end_sample)
-            pair=hint['temporal_language_queries']
-            assert pair['current_start_sample']==start_sample and pair['current_end_sample']<=end_sample
-            if len(pcm)<=64000:
-                policy=self._temporal_language.choose(pcm,pair['current'],pair['rolling'],
-                    start_sample/16,end_sample/16,
-                    speech_evidence=hint.get('acoustic_speech_evidence'))
-                hint={**hint,'requested_language':policy['requested_language'],
-                      'temporal_language_policy':policy}
+            hint = await final_language_hint(self, pcm, start_sample=start_sample, end_sample=end_sample,
+                                             prefetched_acoustic_hint=prefetched_acoustic_hint)
             return await super().decode_final(segment_id,pcm,start_sample=start_sample,end_sample=end_sample,
                                                prefetched_acoustic_hint=hint,**kwargs)
 

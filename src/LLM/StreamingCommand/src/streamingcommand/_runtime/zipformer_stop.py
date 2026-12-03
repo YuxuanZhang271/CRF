@@ -2,11 +2,8 @@
 import numpy as np
 from ..config import ACOUSTIC_STOP_RESOURCE
 from ..resources import ModelStore
+from .stop_frontend import FRAME_BYTES, FRONTENDS, INPUT_FRAMES, SAMPLE_RATE, SHIFT, StopFrontend
 
-FRAME_BYTES = 640
-SAMPLE_RATE = 16000
-INPUT_FRAMES = 29
-SHIFT = 16
 LABELS = ("stop", "停")
 THRESHOLDS = (0.35, 0.95)
 MODEL_ID = "zipformer-start-tail-recovery"
@@ -32,55 +29,106 @@ class ZipformerStop:
         model = store.ensure(ACOUSTIC_STOP_RESOURCE) / "zipformer-start-tail.onnx"
         self.model_id = store.source(ACOUSTIC_STOP_RESOURCE).get("variant", MODEL_ID)
         self._engine = ort.InferenceSession(str(model), sess_options=options, providers=["CPUExecutionProvider"])
+        metadata = self._engine.get_modelmeta().custom_metadata_map
+        self.frontend = metadata.get("stop.frontend", "raw")
+        output = metadata.get("stop.output", "softmax")
+        if self.frontend not in FRONTENDS or output not in ("softmax", "sigmoid"):
+            raise ValueError("Unknown Zipformer acoustic stop frontend or score format")
+        self.independent = output == "sigmoid"
+        if self.independent and "stop.thresholds" not in metadata:
+            raise ValueError("Independent acoustic stop scores require two calibrated thresholds")
+        thresholds = metadata.get("stop.thresholds")
+        self.thresholds = tuple(map(float, thresholds.split(","))) if thresholds else THRESHOLDS
+        self.cooldown_ms = config.command.acoustic_stop_same_keyword_cooldown_ms
         features, *states = self._engine.get_inputs()
         if features.name != "features" or features.shape != [1, INPUT_FRAMES, 80]:
             raise ValueError("Unexpected Zipformer acoustic stop feature layout")
         self._state_names = [state.name for state in states]
         dtypes = {"tensor(float)": np.float32, "tensor(int32)": np.int32, "tensor(int64)": np.int64}
         self._seed = tuple(np.zeros(state.shape, dtypes[state.type]) for state in states)
+        self.decision()
         self._block(np.zeros(features.shape, np.float32), self._seed)
 
-    def stream(self):
+    def decision(self, *, thresholds=None, cooldown_ms=None):
+        return StopDecision(self.thresholds if thresholds is None else thresholds, independent=self.independent,
+                            cooldown_ms=self.cooldown_ms if cooldown_ms is None else cooldown_ms)
+
+    def stream(self, *, thresholds=None, cooldown_ms=None):
         """Reset acoustic state for a new 16 kHz PCM stream."""
-        return ZipformerStopStream(self)
+        return ZipformerStopStream(self, self.decision(thresholds=thresholds, cooldown_ms=cooldown_ms))
 
     def _block(self, features, state):
         inputs = dict(zip(self._state_names, state))
         logits, *state = self._engine.run(None, {"features": features, **inputs})
+        if self.independent:
+            if logits.shape != (1, 2):
+                raise ValueError("Expected two independent acoustic stop logits")
+            return 1 / (1 + np.exp(-np.clip(logits[0], -80, 80))), state
         scores = np.exp(logits[0] - logits.max())
         return scores / scores.sum(), state
+
+
+class StopDecision:
+    """Fire on the current crossing and optionally suppress later same-word edges."""
+
+    def __init__(self, thresholds, *, independent, cooldown_ms):
+        if len(thresholds) != 2 or not all(0. < value < 1. for value in thresholds):
+            raise ValueError("Expected two acoustic stop thresholds between zero and one")
+        if type(cooldown_ms) is not int or cooldown_ms < 0:
+            raise ValueError("Expected nonnegative acoustic stop cooldown in milliseconds")
+        self.thresholds = thresholds
+        self.independent = independent
+        self.cooldown_ms = cooldown_ms
+        self.reset()
+
+    def reset(self):
+        self.active = (False, False)
+        self.last = [-float("inf"), -float("inf")]
+
+    def step(self, scores, at_ms):
+        hits = tuple(float(score) >= threshold for score, threshold in zip(scores, self.thresholds))
+        previous, self.active = self.active, hits
+        if self.independent:
+            eligible = [i for i, hit in enumerate(hits) if hit and not previous[i]
+                        and at_ms - self.last[i] >= self.cooldown_ms]
+            if not eligible:
+                return None
+            winner = max(eligible, key=lambda i: (float(scores[i]) - self.thresholds[i]) / (1. - self.thresholds[i]))
+        else:
+            if not any(hits) or any(previous):
+                return None
+            winner = hits.index(True)
+            if at_ms - self.last[winner] < self.cooldown_ms:
+                return None
+        self.last[winner] = at_ms
+        return winner
 
 
 class ZipformerStopStream:
     """Accept 20 ms PCM packets and fire on the first score crossing."""
 
-    def __init__(self, model):
+    def __init__(self, model, decision):
         self._model = model
+        self._decision = decision
         self._state = model._seed
-        opts = model._fbank.FbankOptions()
-        opts.frame_opts.dither = 0.0
-        opts.frame_opts.snip_edges = False
-        opts.mel_opts.num_bins = 80
-        opts.mel_opts.low_freq = 20.0
-        opts.mel_opts.high_freq = -400.0
-        self._bank = model._fbank.OnlineFbank(opts)
-        self._frame = 0
-        self._active = False
+        self._frontend = StopFrontend(model.frontend, fbank=model._fbank)
+        self._bank = self._frontend.bank
+        self.audio_ms = 0
+        self.last_scores = None
+
+    def reset_decision(self):
+        """Rearm keyword crossings while retaining all acoustic context."""
+        self._decision.reset()
 
     def step(self, frame):
-        if len(frame) != FRAME_BYTES:
-            raise ValueError("Zipformer acoustic stop expects 20 ms of mono 16 kHz PCM16")
-        samples = np.frombuffer(frame, dtype="<i2").astype(np.float32) / 32768
-        self._bank.accept_waveform(SAMPLE_RATE, samples.tolist())
-        if self._bank.num_frames_ready < self._frame + INPUT_FRAMES:
+        features = self._frontend.step(frame)
+        self.audio_ms += 20
+        self.last_scores = None
+        if features is None:
             return None
-        features = np.stack([self._bank.get_frame(i) for i in range(self._frame, self._frame + INPUT_FRAMES)])[None]
-        self._frame += SHIFT
-        self._bank.pop(SHIFT)
         scores, self._state = self._model._block(features, self._state)
-        winner = next((i for i, threshold in enumerate(THRESHOLDS) if float(scores[i + 1]) >= threshold), None)
-        first = winner is not None and not self._active
-        self._active = winner is not None
-        if first:
-            return {"label": LABELS[winner], "score": float(scores[winner + 1]),
-                    "threshold": THRESHOLDS[winner], "model": self._model.model_id}
+        self.last_scores = scores if self._model.independent else scores[1:]
+        winner = self._decision.step(self.last_scores, self.audio_ms)
+        if winner is not None:
+            return {"label": LABELS[winner], "score": float(self.last_scores[winner]),
+                    "threshold": self._decision.thresholds[winner], "model": self._model.model_id}

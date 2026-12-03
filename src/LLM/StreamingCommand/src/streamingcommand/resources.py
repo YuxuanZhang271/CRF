@@ -112,11 +112,13 @@ class ModelStore:
 
     def _manifest_spec(self, name, entry):
         spec = self.manifest.get(name)
-        if name == ACOUSTIC_STOP_RESOURCE and spec and (legacy := spec.get("legacy")):
-            if (entry.get("revision") == legacy["revision"]
-                    or entry["source"] == "local" and "variant" not in entry):
-                return legacy
-        return spec
+        if name != ACOUSTIC_STOP_RESOURCE or not spec:
+            return spec
+        revision = entry.get("revision")
+        legacy = spec.get("legacy")
+        if legacy and (revision == legacy["revision"] or entry["source"] == "local" and "variant" not in entry):
+            return legacy
+        return spec.get("published_revisions", {}).get(revision, spec)
 
     def _resolve(self, name, entry):
         """Resolve local or packaged files, or return a pinned Hugging Face model directory."""

@@ -45,7 +45,7 @@ class CommandSession:
 
     def submit(self, event):
         """Queue an immutable candidate snapshot for a transcript or transfer a provisional reply binding."""
-        if self._closed:
+        if self._closed or event.get("is_draft"):
             return
         segment = event["segment_id"]
         if segment <= self.interrupted_through:

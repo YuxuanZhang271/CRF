@@ -49,6 +49,14 @@ async def build_backends(config: StreamingConfig):
         asr = build_asr(spec.profile, device=device)
         if needs_yue_assets:
             asr.worker_environment["STREAMINGCOMMAND_ASR_YUE_ASSETS"] = str(yue_assets)
+        if spec.backend == "native" and spec.profile == COMPACT_LORA_PROFILE:
+            asr.worker_environment["STREAMINGCOMMAND_ASR_PROMPT_ECHO_GUARD"] = str(int(spec.prompt_echo_guard))
+            asr.worker_environment["PHONO_YUE_GRAPH"] = os.environ.get("PHONO_YUE_GRAPH", "main")
+            asr.status["prompt_echo_guard"] = spec.prompt_echo_guard
+            if device.startswith("cuda:"):
+                for key in ("PHONO_NATIVE_LAST_LOGIT_ONLY", "PHONO_NATIVE_BANK_LOOKAHEAD", "PHONO_NATIVE_BIAS_GRAPH"):
+                    asr.worker_environment[key] = os.environ.get(key, "1")
+                asr.prefetch_final_bank = asr.worker_environment["PHONO_NATIVE_BANK_LOOKAHEAD"] == "1"
         if spec.profile == COMPACT_LORA_PROFILE:
             weights, checksum = spec.lora_weights, spec.lora_sha256
             if ASR_LORA_RESOURCE in config.models:
@@ -66,7 +74,8 @@ async def build_backends(config: StreamingConfig):
             from ._runtime.shared_asr import configure_shared_engine
             configure_shared_engine(asr)
         asr.model_dir = resources["asr"]
-        asr.alternate_model_dir = resources["asr-base"] if hasattr(asr, "_continuity_asr") else None
+        if asr.alternate_model_dir is not None:
+            asr.alternate_model_dir = resources["asr-base"]
         if hasattr(asr, "_continuity_asr"):
             asr._continuity_asr.model_dir = resources["asr-base"]
         asr.python = Path(spec.python or sys.executable).absolute()

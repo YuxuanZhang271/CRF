@@ -6,9 +6,11 @@ validated; vLLM measurements must never be attributed to this backend.
 """
 import copy
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 import time
+from contextlib import nullcontext
 
 import numpy as np
 import torch
@@ -26,37 +28,82 @@ class TorchGenerator:
         """Configure the native tokenizer and model bridge, including an optional CUDA graph decoder."""
         self.hf_model=model;self.processor=processor;self.max_model_len=max_model_len
         self.accelerator=None
+        self.last_logit_only = os.environ.get('PHONO_NATIVE_LAST_LOGIT_ONLY') == '1'
+        self.profile_native = os.environ.get('PHONO_NATIVE_PROFILE_STAGES') == '1'
+        self.eager_decoder = None
         if decoder_backend!='hf':
             from asr_cuda_graph import GreedyAccelerator
-            self.accelerator=GreedyAccelerator(model,mode=decoder_backend)
+            self.accelerator=GreedyAccelerator(model,mode=decoder_backend,last_logit_only=self.last_logit_only)
             self.accelerator.warmup()
+        if self.last_logit_only and os.environ.get('PHONO_NATIVE_EAGER_FALLBACK') == '1':
+            from asr_cuda_graph import GreedyAccelerator
+            self.eager_decoder = GreedyAccelerator(model, mode='greedy', last_logit_only=True)
 
     @torch.inference_mode()
     def generate(self,prompts,sampling_params,use_tqdm=False):
         """Translate SDK-style prompts to native model inputs and return SDK-compatible generated text."""
-        
+        timing = nullcontext
+        if self.profile_native:
+            from asr_native_timing import NativeStageTiming
+            timing = lambda: NativeStageTiming(self.hf_model, self.processor)
         results=[]
         for item in prompts:
-            audio=item['multi_modal_data']['audio']
-            if len(audio)!=1:raise ValueError('Exactly one mono audio is required')
-            inputs=self.processor(text=[item['prompt']],audio=audio,return_tensors='pt',padding=True)
-            inputs=inputs.to(self.hf_model.device).to(self.hf_model.dtype)
-            prompt_ids=inputs['input_ids'][0].tolist()
-            if len(prompt_ids)+sampling_params.max_tokens>self.max_model_len:
-                raise ValueError('ASR context capacity exceeded; no silent truncation')
-            if self.accelerator is None:
-                output=self.hf_model.generate(**inputs,max_new_tokens=sampling_params.max_tokens,
-                    do_sample=False,use_cache=True,
-                    logits_processor=[NativePrior(sampling_params.logit_bias)] if sampling_params.logit_bias else None)
-                token_ids=output.sequences[0,len(prompt_ids):].tolist()
-            else:
-                token_ids=self.accelerator.generate(inputs,sampling_params.max_tokens)[0].tolist()
-            text=self.processor.tokenizer.decode(token_ids,skip_special_tokens=True,
-                                                 clean_up_tokenization_spaces=False)
-            results.append(SimpleNamespace(prompt_token_ids=prompt_ids,num_cached_tokens=0,
-                outputs=[SimpleNamespace(text=text,token_ids=token_ids,
-                    finish_reason='length' if len(token_ids)>=sampling_params.max_tokens else 'stop')]))
+            with timing() as stages:
+                results.append(self._generate_one(item, sampling_params, stages))
         return results
+
+    def _generate_one(self, item, sampling_params, stages):
+        audio = item['multi_modal_data']['audio']
+        if len(audio) != 1:
+            raise ValueError('Exactly one mono audio is required')
+        processor_options = dict(text=[item['prompt']], audio=audio, return_tensors='pt', padding=True)
+        inputs = (stages.measure('processor_ms', self.processor, **processor_options)
+                  if stages else self.processor(**processor_options))
+        # The processor emits integer token IDs on CPU. Keep the ID audit
+        # here to avoid a GPU fence immediately before starting prefill.
+        if self.last_logit_only:
+            prompt_ids = inputs['input_ids'][0].tolist()
+        inputs = inputs.to(self.hf_model.device).to(self.hf_model.dtype)
+        if not self.last_logit_only:
+            prompt_ids = inputs['input_ids'][0].tolist()
+        if len(prompt_ids) + sampling_params.max_tokens > self.max_model_len:
+            raise ValueError('ASR context capacity exceeded; no silent truncation')
+        context = getattr(sampling_params, 'prompt_echo_context', None)
+        graph_steps = 0
+        decoder = self.accelerator or self.eager_decoder
+        bias = NativePrior(sampling_params.logit_bias) if sampling_params.logit_bias else None
+        decoder_path = 'hf'
+        if decoder is None:
+            options = dict(inputs, max_new_tokens=sampling_params.max_tokens, do_sample=False, use_cache=True,
+                           logits_processor=[bias] if bias else None)
+            if self.last_logit_only:
+                options['logits_to_keep'] = 1
+            if context:
+                from asr_prompt_echo import stop_on_prompt_echo
+                options['stopping_criteria'] = [stop_on_prompt_echo(
+                    self.processor.tokenizer, len(prompt_ids), context, len(audio[0]))]
+            call = self.hf_model.generate
+            output = stages.measure('generate_ms', call, **options) if stages else call(**options)
+            token_ids = output.sequences[0, len(prompt_ids):].tolist()
+        else:
+            stop = None
+            if context:
+                from asr_prompt_echo import generated_prompt_echo
+                stop = lambda tokens: generated_prompt_echo(self.processor.tokenizer, tokens, context, len(audio[0]))
+            use_bias = decoder is self.eager_decoder or decoder.bias_graph
+            options = dict(stop=stop, logits_processor=bias if use_bias else None)
+            args = (inputs, sampling_params.max_tokens)
+            output = (stages.measure('generate_ms', decoder.generate, *args, **options)
+                      if stages else decoder.generate(*args, **options))
+            token_ids = output[0].tolist()
+            graph_steps = decoder.last_timing.get('graph_steps', 0)
+            decoder_path = decoder.last_timing.get('mode', 'hf')
+        text = self.processor.tokenizer.decode(token_ids, skip_special_tokens=True,
+                                               clean_up_tokenization_spaces=False)
+        return SimpleNamespace(prompt_token_ids=prompt_ids, num_cached_tokens=0, graph_steps=graph_steps,
+            native_timing=stages.result() if stages else None, native_decoder_path=decoder_path,
+            outputs=[SimpleNamespace(text=text, token_ids=token_ids,
+                finish_reason='length' if len(token_ids) >= sampling_params.max_tokens else 'stop')])
 
 
 class NativeWindowsASR:
@@ -103,16 +150,18 @@ class NativeWindowsASR:
         prompt=self.processor.apply_chat_template(messages,add_generation_prompt=True,tokenize=False)
         return prompt+(f'language {force_language}<asr_text>' if force_language else '')
 
-    def transcribe(self,audio,context='',language=None,**kwargs):
+    def transcribe(self,audio,context='',language=None,*,previous_asr_text=None,**kwargs):
         """Generate a complete transcript for one waveform and parse the returned language and text."""
         from asr_output import parse_asr_output
         from asr_supported_margins_v3 import supported_margin_pcm
         if audio[1]!=16000:raise ValueError('Native worker requires mono16k audio')
-        marked=context.startswith('__PHONO_ACOUSTIC_PREFIX__')
-        if marked:
+        if context.startswith('__PHONO_ACOUSTIC_PREFIX__'):
             payload=json.loads(context.removeprefix('__PHONO_ACOUSTIC_PREFIX__'))
-            if language!='English' or not payload['previous_asr_text']:raise ValueError('Invalid acoustic prefix')
-            prompt=self._build_text_prompt(payload['context'],language)+payload['previous_asr_text']+' '
+            context, previous_asr_text = payload['context'], payload['previous_asr_text']
+        if previous_asr_text is not None:
+            if language != 'English' or not isinstance(previous_asr_text, str) or not previous_asr_text:
+                raise ValueError('Invalid acoustic prefix')
+            prompt=self._build_text_prompt(context,language)+previous_asr_text+' '
             waveform=audio[0]
         else:
             pcm=np.rint(audio[0]*32768).clip(-32768,32767).astype(np.int16)
@@ -121,7 +170,7 @@ class NativeWindowsASR:
             prompt=self._build_text_prompt(context,language)
         result=self.model.generate([{'prompt':prompt,'multi_modal_data':{'audio':[waveform]}}],
                                    sampling_params=self.sampling_params,use_tqdm=False)[0].outputs[0].text
-        if marked:return [SimpleNamespace(text=result,language=language)]
+        if previous_asr_text is not None:return [SimpleNamespace(text=result,language=language)]
         detected,text=parse_asr_output(result,user_language=language)
         return [SimpleNamespace(text=text,language=detected)]
 

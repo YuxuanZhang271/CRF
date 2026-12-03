@@ -3,6 +3,10 @@
 
 def endpoint_policy(asr, endpoint_ms):
     """Describe whether the requested silence threshold fits the ASR profile's continuation bound."""
+    lookahead = asr.status.get('endpoint_lookahead_ms', 0)
+    if lookahead and endpoint_ms == asr.status.get('default_endpoint_ms'):
+        return dict(name='fixed_vad_lookahead', continuation_enabled=False, continuation_gap_ms=None,
+                    decoder_tail_ms=endpoint_ms, endpoint_lookahead_ms=lookahead, extra_wait_ms=lookahead)
     requested = asr.status.get('endpoint_commit_policy')
     enabled = requested == 'yue_observed_continuation_380ms' and endpoint_ms <= 380
     policy = dict(name=requested if enabled else 'native_segment_final',
