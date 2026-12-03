@@ -22,7 +22,7 @@ dependencies = [
     "psutil>=5.9,<8",
     "nvidia-ml-py>=12,<14",
     "huggingface-hub>=0.30,<2",
-    "streamingcommand[speech]>=0.1.1,<0.2",
+    "streamingcommand[speech,zipformer-stop]>=0.1.1,<0.2",
     # Install matching CPU or CUDA wheels before installing the application.
     "torch>=2.11,<2.12",
     "torchvision>=0.26,<0.27",

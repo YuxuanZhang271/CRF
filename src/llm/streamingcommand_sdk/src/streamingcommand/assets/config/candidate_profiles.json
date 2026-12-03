@@ -8,6 +8,7 @@
     "clarification-single": "endoscope-legacy.json",
     "clarification-back": "endoscope-legacy.json",
     "legacy": "endoscope-legacy.json",
-    "clarification-hybrid": "endoscope-hybrid.json"
+    "clarification-hybrid": "endoscope-hybrid.json",
+    "clarification-calibrated": "endoscope-give.json"
   }
 }

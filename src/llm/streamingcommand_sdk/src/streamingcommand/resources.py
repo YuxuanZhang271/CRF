@@ -4,8 +4,8 @@ import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath
-from .config import BUNDLED_CHECKPOINTS, CHECKPOINTS, PUBLISHED_MODEL
-from ._runtime.paths import ASSETS, CACHE, model_path
+from .config import ACOUSTIC_STOP_RESOURCE, ASR_LORA_RESOURCE, CHECKPOINTS, PUBLISHED_MODEL
+from ._runtime.paths import ASSETS, CACHE
 
 
 def sha256(path):
@@ -30,12 +30,10 @@ def _snapshot_root(path, filename):
 class ModelStore:
     def __init__(self, cache_dir=None, *, offline=False):
         """Read the bundled model manifest and record the cache root and offline policy."""
-        root = Path(cache_dir or os.environ.get("STREAMINGCOMMAND_CACHE") or CACHE).expanduser().resolve()
+        root = Path(cache_dir or os.environ.get("STREAMINGCOMMAND_CACHE") or CACHE).expanduser().absolute()
         self.root = root / "models"
         self._hub_override = root / "hub" if cache_dir or os.environ.get("STREAMINGCOMMAND_CACHE") else None
         if cache_dir:
-            # Keep direct Hugging Face downloads (for optional workers such as
-            # clarification speech) alongside resources resolved by this store.
             os.environ["HF_HUB_CACHE"] = str(self._hub_override)
         self.offline = offline
         self.manifest = json.loads((ASSETS / "models.json").read_text(encoding="utf-8"))
@@ -56,48 +54,48 @@ class ModelStore:
         asr, cmd = config.asr, config.command
         legacy_paths = {"asr": asr.model_dir, "asr-base": asr.alternate_model_dir,
                         "language": asr.language_model_dir, "speech": asr.speech_model_dir,
-                        "llm-base": cmd.base_model_dir, cmd.model: cmd.checkpoint}
+                        "llm-base": cmd.base_model_dir}
+        if cmd.model is not None:
+            legacy_paths[cmd.model] = cmd.checkpoint
         for name, path in legacy_paths.items():
             if path:
                 if name in store._sources:
                     raise ValueError(f"Choose either models.{name} or its legacy local path")
                 store._sources[name] = {"source": "local", "path": str(Path(path).absolute())}
-        # Preserve existing local checkpoints selected through STREAMINGCOMMAND_MODELS.
-        for name in BUNDLED_CHECKPOINTS:
-            path = model_path(name)
-            if name not in store._sources and path != ASSETS / "models" / name and path.is_dir():
-                store._sources[name] = {"source": "local", "path": str(path.absolute())}
         return store
 
-    def _default_source(self, name):
-        """Resolve a known resource to its pinned upstream entry or its packaged checkpoint."""
-        if name in self.manifest:
-            spec = self.manifest[name]
-            entry = {"source": "huggingface", "url": "https://huggingface.co/" + spec["repo_id"],
-                     "revision": spec["revision"]}
-            if spec.get("prefix"):
-                entry["subfolder"] = spec["prefix"].rstrip("/")
-            if "expected_step" in spec:
-                entry["expected_step"] = spec["expected_step"]
-            return entry
-        if name in BUNDLED_CHECKPOINTS:
-            path = f"assets/models/{name}"
-            if (ASSETS.parent / path).is_dir():
-                return {"source": "package", "path": path}
-            raise FileNotFoundError(
-                f"No checkpoint configured for {name}. Set models.{name} to a local directory "
-                "or a pinned Hugging Face repository."
-            )
-        raise ValueError(f"Unknown model resource: {name}")
-
     def source(self, name):
-        """Effective source without starting workers or downloading weights."""
-        return dict(self._sources.get(name) or self._default_source(name))
+        """Return the configured source, or the pinned default for the optional stop model."""
+        if name not in self._sources:
+            if name == ACOUSTIC_STOP_RESOURCE:
+                spec = self.manifest[name]
+                source = {"source": "huggingface", "url": "https://huggingface.co/" + spec["repo_id"],
+                          "revision": spec["revision"]}
+                if prefix := spec.get("prefix"):
+                    source["subfolder"] = prefix.rstrip("/")
+                if variant := spec.get("variant"):
+                    source["variant"] = variant
+                return source
+            raise ValueError(f"Missing model source in the recognition configuration: models.{name}")
+        return dict(self._sources[name])
 
     def ensure(self, name, override=None):
         """Materialize a configured resource and check the required files and optional checkpoint step."""
         entry = self.source(name) if not override else {"source": "local", "path": override}
         path = self._resolve(name, entry)
+        if name == ACOUSTIC_STOP_RESOURCE:
+            files = self._manifest_spec(name, entry)["files"]
+            if variant := entry.get("variant"):
+                files = self.manifest[name]["local_variants"].get(variant)
+                if files is None:
+                    raise ValueError(f"Unknown local acoustic stop model variant: {variant}")
+            for filename, expected in files.items():
+                if not _matches(path / filename, expected):
+                    raise ValueError(f"Acoustic stop model missing or checksum mismatch: {path / filename}")
+        if name == ASR_LORA_RESOURCE:
+            for filename, expected in self.manifest[name]["files"].items():
+                if not _matches(path / filename, expected):
+                    raise ValueError(f"ASR LoRA resource missing or checksum mismatch: {path / filename}")
         if name in CHECKPOINTS:
             files = ["experiment.json", "head.safetensors"]
             adapter = path if name == PUBLISHED_MODEL else path / "adapter"
@@ -125,6 +123,14 @@ class ModelStore:
                 return dict(zip(names, pool.map(self.ensure, names)))
         return {name: self.ensure(name) for name in names}
 
+    def _manifest_spec(self, name, entry):
+        spec = self.manifest.get(name)
+        if name == ACOUSTIC_STOP_RESOURCE and spec and (legacy := spec.get("legacy")):
+            if (entry.get("revision") == legacy["revision"]
+                    or entry["source"] == "local" and "variant" not in entry):
+                return legacy
+        return spec
+
     def _resolve(self, name, entry):
         """Resolve local or packaged files, or return a pinned Hugging Face model directory."""
         if entry["source"] == "local":
@@ -134,16 +140,20 @@ class ModelStore:
             return path
         if entry["source"] == "package":
             packaged = ASSETS / "models" / name
-            integrity = json.loads((packaged / "integrity.json").read_text())
+            manifest = packaged / "integrity.json"
+            if not manifest.is_file():
+                raise FileNotFoundError(f"Configure models.{name} with a local or Hugging Face checkpoint source")
+            integrity = json.loads(manifest.read_text())
             for filename, expected in integrity["weights"].items():
                 if sha256(packaged / filename) != expected:
                     raise ValueError(f"Packaged checkpoint checksum mismatch: {name}/{filename}")
             return packaged
-        default = self._default_source(name) if name in self.manifest else {}
-        if (entry["url"], entry["revision"], entry.get("subfolder", "")) != (
-                default.get("url"), default.get("revision"), default.get("subfolder", "")):
-            return self._custom_snapshot(name, entry)
-        return self._verified_snapshot(name)
+        spec = self._manifest_spec(name, entry)
+        if spec and (entry["url"], entry["revision"], entry.get("subfolder", "")) == (
+            "https://huggingface.co/" + spec["repo_id"], spec["revision"], spec.get("prefix", "").rstrip("/")
+        ):
+            return self._verified_snapshot(name, spec)
+        return self._custom_snapshot(name, entry)
 
     def _cached_hubs(self):
         """Prefer the configured cache and look for snapshots left by older installations."""
@@ -172,11 +182,10 @@ class ModelStore:
                 return path
         raise FileNotFoundError(f"Missing {name} subfolder in pinned snapshot: {folder}")
 
-    def _verified_snapshot(self, name):
+    def _verified_snapshot(self, name, spec):
         """Verify pinned model files in place and reuse older complete caches when available."""
         from huggingface_hub import hf_hub_download, try_to_load_from_cache
 
-        spec = self.manifest[name]
         prefix = spec.get("prefix", "")
         files = spec["files"]
         first = next(iter(files))

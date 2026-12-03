@@ -31,7 +31,7 @@ For an NVIDIA device compatible with CUDA 13.0, replace the index URL with `http
 Install the local KDL parser, vendored voice SDK, and application dependencies together, using relative paths:
 
 ```sh
-python -m pip install -e ./dependencies/kdl_parser -e "./src/llm/streamingcommand_sdk[speech]" -e .
+python -m pip install -e ./dependencies/kdl_parser -e "./src/llm/streamingcommand_sdk[speech,zipformer-stop]" -e .
 ```
 
 Use the same pip command after editing `pyproject.toml`. Conda does not read `pyproject.toml` directly; pip installs its Python dependencies into the activated Conda environment. On Ubuntu, OpenCV may also require the system packages `libgl1` and `libglib2.0-0`.
@@ -178,7 +178,7 @@ Click **Open live view ↗** to show the camera and stage card in a separate tab
 
 ### Voice commands
 
-Press **LISTEN** or `Alt+L` to enable voice task triggering, then try “move forward,” “look left,” “zoom in,” or “track the bottle.” Recognition remains active when LISTEN is off, but commands do not trigger tasks. With LISTEN on, saying “stop” requests Task 0. Turning LISTEN off does not stop a task that is already running; use INTERRUPT.
+Press **LISTEN** or `Alt+L` to enable voice task triggering, then try “move forward,” “look left,” “zoom in,” or “track the bottle.” Recognition remains active when LISTEN is off, but commands do not trigger tasks. With LISTEN on, three independent paths can request Task 0: direct audio detection of “stop” or “停,” Stop detected in the recognized text, and a resolved Stop from the command model. The first accepted Stop invalidates older pending voice commands. The LLM panel labels each Stop detection **Audio**, **Text**, or **LLM** and shows whether Task 0 was requested, accepted, or suppressed, with the reason. **Last voice trigger** identifies the recognition path and task of the most recent successful voice request. Turning LISTEN off does not stop a task that is already running; use INTERRUPT.
 
 ## Keyboard shortcuts
 
@@ -224,6 +224,8 @@ Tasks lock manual robot controls. Continuous tasks stay selected until stopped, 
 ## Record and replay
 
 Press **RECORD** or `Alt+R` to start or stop recording. Sessions are saved under `recordings/` in five-minute segments. The recording includes camera images, system state, commands, detections, console messages, performance readings, and microphone audio. Audio is recorded even while LISTEN is off; RECORD controls storage independently of voice triggering.
+
+Voice recognition also saves its own microphone audio, recognition events, and voice task outcomes in `logs/llm/archives/session-<ID>/`, even while RECORD is off. The voice settings control this separate archive. See [voice recording settings](src/llm/README.md#voice-archives).
 
 Open the in-dashboard viewer at [http://127.0.0.1:8080/viewer](http://127.0.0.1:8080/viewer). To view recordings without starting the robot app:
 

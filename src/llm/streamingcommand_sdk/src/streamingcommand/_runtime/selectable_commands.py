@@ -11,7 +11,7 @@ import time
 
 from .command_backend import DEFAULT_CANDIDATES, validate_candidates, validate_history
 from .candidate_configs import CandidateConfigs
-from .command_models import DEFAULT_MODEL, model_specs, model_candidates, model_history
+from .command_models import model_specs, model_candidates, model_history
 from ..config import PUBLISHED_MODEL
 from .device_policy import DEFAULT_DEVICE, resolve_device, worker_visibility
 
@@ -28,7 +28,7 @@ class CommandWorkerError(ValueError):
 
 
 class SelectableCommandParser:
-    def __init__(self, model=DEFAULT_MODEL, *, checkpoint=None, candidates_file=None, candidates=None,
+    def __init__(self, model, *, checkpoint=None, candidates_file=None, candidates=None,
                  device=DEFAULT_DEVICE, logs_root=None, python=None, checkpoint_overrides=None, base_model_dir=None, use_cuda_graphs=True, expected_gpu_uuid=None,
                  checkpoint_sources=None, candidate_profiles_dir=None):
         """Configure checkpoint specs, candidate profiles, and an isolated command worker without loading
@@ -41,7 +41,7 @@ class SelectableCommandParser:
         self.use_cuda_graphs = use_cuda_graphs
         self.num_workers = 4
         self.specs = model_specs(checkpoint)
-        if PUBLISHED_MODEL in (checkpoint_overrides or {}):
+        if PUBLISHED_MODEL in (checkpoint_overrides or {}) or PUBLISHED_MODEL in (checkpoint_sources or {}):
             self.specs[PUBLISHED_MODEL] = dict(
                 id=PUBLISHED_MODEL, label="PhonoCommand-LLM-0.8B · candidate ranker",
                 clarification=False, session_memory=False, max_history_depth=1)
@@ -49,6 +49,8 @@ class SelectableCommandParser:
             self.specs[key]["checkpoint"] = str(Path(value).resolve())
         for key, source in (checkpoint_sources or {}).items():
             self.specs[key]["checkpoint_source"] = source
+        if checkpoint_sources is not None:
+            self.specs = {key: spec for key, spec in self.specs.items() if key in checkpoint_sources}
         if model not in self.specs:
             raise ValueError("Unknown command model")
         self._candidates_file = Path(candidates_file) if candidates_file else None
@@ -112,14 +114,14 @@ class SelectableCommandParser:
         """Send one JSON operation to the owned worker and return its result or reported error."""
         if self._process is None or self._process.returncode is not None:
             raise RuntimeError("LLM worker is not running")
-        self._process.stdin.write((json.dumps({"op": operation, **kwargs}, ensure_ascii=True) + "\n").encode('utf-8'))
+        self._process.stdin.write((json.dumps({"op": operation, **kwargs}, ensure_ascii=True) + "\n").encode())
         await self._process.stdin.drain()
         line = await asyncio.wait_for(self._process.stdout.readline(), 240 if operation == "load" else 120)
         if not line:
             raise RuntimeError(f"LLM worker exited; see {self.status.get('log_path')}")
         result = json.loads(line)
         if not result.get("ok"):
-            raise CommandWorkerError(result, self.status.get('log_path'))
+            raise CommandWorkerError(result, self.status.get("log_path"))
         return result["result"]
 
     async def _owned_rpc(self, operation, **kwargs):
@@ -165,10 +167,10 @@ class SelectableCommandParser:
         self.status["log_path"] = str(path)
         environment = dict(os.environ, CUDA_VISIBLE_DEVICES=visible,
                            STREAMINGCOMMAND_LOADING_WORKERS=str(self.num_workers),
+                           PYTHONUTF8="1", PYTHONIOENCODING="utf-8",
                            STREAMINGCOMMAND_DEVICE=self.device,
                            STREAMINGCOMMAND_EXPECTED_GPU_UUID=self.gpu_uuid,
-                           TOKENIZERS_PARALLELISM="false", OMP_NUM_THREADS="4",
-                           PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
+                           TOKENIZERS_PARALLELISM="false", OMP_NUM_THREADS="4")
         try:
             self._process = await asyncio.create_subprocess_exec(
                 self.python, "-u", str(ROOT / "command_worker.py"),

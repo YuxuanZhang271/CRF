@@ -30,6 +30,8 @@ class CommandSession:
         self._pending_clarification = None
         self._reply_bindings = {}
         self._feedback_in_progress = False
+        self.interrupted_through = -1
+        self._discard_backend_clarification = False
         self._operation_lock = asyncio.Lock()
         self._task = asyncio.create_task(self._worker())
 
@@ -47,6 +49,8 @@ class CommandSession:
         if self._closed:
             return
         segment = event["segment_id"]
+        if segment <= self.interrupted_through:
+            return
         if event.get("endpoint_provisional"):
             # The physical decode is retained in ASR logs, but its semantic
             # commit belongs to the continuation's final segment. Carry any
@@ -76,6 +80,16 @@ class CommandSession:
             self._partials[segment] = job
         self._idle.clear()
         self._wake.set()
+
+    def interrupt(self, segment, delivered_history):
+        """Invalidate all turns through the stop frame and restore delivered history."""
+        self.interrupted_through = segment
+        self.history = copy.deepcopy(delivered_history)
+        self._finals.clear()
+        self._partials.clear()
+        self._reply_bindings.clear()
+        self._discard_backend_clarification |= self._pending_clarification is not None
+        self._pending_clarification = None
 
     def _bind_reply(self, segment, text):
         """Bind at most one nonempty transcript segment to the pending clarification ID."""
@@ -115,6 +129,8 @@ class CommandSession:
                     event = job["event"]
                     segment, revision = event["segment_id"], event["revision"]
                     final = event["type"] == "transcript.final"
+                    if segment <= self.interrupted_through:
+                        continue
                     if not final and (segment in self._finalized or self._latest[segment] != revision):
                         continue
                     history = copy.deepcopy(self.history)
@@ -130,6 +146,11 @@ class CommandSession:
                     valid_reply = (pending is not None and reply_id == pending["clarification_id"]
                                    and pending["candidate_version"] == job["candidate_version"] == self.candidate_version)
                     try:
+                        if self._discard_backend_clarification and hasattr(self.backend, "clear_memory"):
+                            self._discard_backend_clarification = False
+                            await self.backend.clear_memory(self.session_id)
+                            if segment <= self.interrupted_through:
+                                continue
                         if not event["text"].strip():
                             prediction = {"command": None, "slots": {s: None for s in ("I", "T", "P")},
                                           "raw_output": "", "resolved": False, "scores": {},
@@ -149,6 +170,8 @@ class CommandSession:
                                 self._feedback_in_progress = True
                                 try:
                                     await self.emit({**result, "type": "command.feedback_processing"})
+                                    if segment <= self.interrupted_through:
+                                        continue
                                     prediction = await self.backend.feedback(self.session_id, event["text"], reply_id)
                                 finally:
                                     self._feedback_in_progress = False
@@ -160,8 +183,10 @@ class CommandSession:
                             error_type=getattr(exc, 'worker_error_type', None) or type(exc).__name__,
                             traceback=getattr(exc, 'worker_traceback', None) or traceback.format_exc(),
                             worker_log_path=getattr(exc, 'worker_log_path', None),
-                            input_text_repr=ascii(event['text']),
-                            parse_ms=round((time.perf_counter()-started)*1000, 3))
+                            input_text_repr=ascii(event['text']), parse_ms=round((time.perf_counter()-started)*1000, 3))
+                    if segment <= self.interrupted_through:
+                        self._discard_backend_clarification |= bool(result.get("clarification_id"))
+                        continue
                     if self._closed:
                         continue
                     if not final and (segment in self._finalized or self._latest[segment] != revision):
@@ -179,7 +204,7 @@ class CommandSession:
 
     def _update_history(self, result):
         """Serialize resolved slots into H1 and retain H2 only when the backend permits it."""
-        if result.get("resolved"):
+        if result.get("resolved") and result["slots"]["I"] != "stop":
             if self.backend.status.get("max_history_depth", 2) == 1:
                 self.history.pop("H2", None)
             elif self.history.get("H1"):
@@ -201,6 +226,9 @@ class CommandSession:
                 result = await self.backend.feedback(self.session_id, reply, clarification_id)
             finally:
                 self._feedback_in_progress = False
+            if pending["segment_id"] <= self.interrupted_through:
+                self._discard_backend_clarification |= bool(result.get("clarification_id"))
+                return
             self._pending_clarification = ({**pending, **result}
                 if result.get("feedback_allowed") and result.get("clarification_id") else None)
             previous = copy.deepcopy(self.history)

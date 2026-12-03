@@ -1,4 +1,4 @@
-"""GPU1 wrapper: skip the optional naming query across all physical GPUs.
+"""Legacy vLLM wrapper for the benchmark's optional all-device naming query.
 
 The local CUDA platform differs only at the all-device warning invocation.
 Selected-device checks and inference remain unchanged. Spawned workers inherit

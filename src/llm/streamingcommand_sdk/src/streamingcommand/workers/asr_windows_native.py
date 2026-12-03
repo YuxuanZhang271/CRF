@@ -34,7 +34,7 @@ class TorchGenerator:
     @torch.inference_mode()
     def generate(self,prompts,sampling_params,use_tqdm=False):
         """Translate SDK-style prompts to native model inputs and return SDK-compatible generated text."""
-        
+
         results=[]
         for item in prompts:
             audio=item['multi_modal_data']['audio']
@@ -60,7 +60,8 @@ class TorchGenerator:
 
 
 class NativeWindowsASR:
-    def __init__(self,model_dir,max_new_tokens=96,max_model_len=4096,decoder_backend='hf',device='cuda:0'):
+    def __init__(self,model_dir,max_new_tokens=96,max_model_len=4096,decoder_backend='hf',device='cuda:0',
+                 restore_audio_positions=False, switch_audio_positions=False):
         """Load the local Qwen ASR model and processor onto the selected CPU or CUDA device."""
         from transformers import AutoConfig
         from streamingcommand._runtime.model_loading import configure_loading
@@ -70,12 +71,32 @@ class NativeWindowsASR:
         AutoConfig.register('qwen3_asr',Qwen3ASRConfig,exist_ok=True)
         model=Qwen3ASRForConditionalGeneration.from_pretrained(str(model_dir),dtype=torch.float16 if device.startswith('cuda:') else torch.float32,
             device_map=device,attn_implementation='sdpa',local_files_only=True).eval()
+        positions = model.thinker.audio_tower.positional_embedding
+        self.audio_position_tables = None
+        self.active_audio_positions = 'legacy'
+        if switch_audio_positions:
+            original = positions.positional_embedding.clone()
+            positions.restore_after_checkpoint_load()
+            self.audio_position_tables = {'legacy': original, 'restored': positions.positional_embedding.clone()}
+            positions.positional_embedding.copy_(original)
+        elif restore_audio_positions:
+            positions.restore_after_checkpoint_load()
+            self.active_audio_positions = 'restored'
         processor=Qwen3ASRProcessor.from_pretrained(str(model_dir),local_files_only=True,
             fix_mistral_regex=True)
         self.processor=install_native_consistent_features(processor)
         install_native_consistent_attention(model)
         self.model=TorchGenerator(model,self.processor,max_model_len,decoder_backend)
         self.sampling_params=NativeSampling(max_new_tokens)
+
+    @torch.no_grad()
+    def select_audio_positions(self, mode):
+        """Switch position values in place so cached model storage keeps its address."""
+        if self.audio_position_tables is None or mode == self.active_audio_positions:
+            return
+        positions = self.model.hf_model.thinker.audio_tower.positional_embedding.positional_embedding
+        positions.copy_(self.audio_position_tables[mode])
+        self.active_audio_positions = mode
 
     def _build_text_prompt(self,context,force_language):
         """Render the multimodal chat prompt with context and any forced language marker."""

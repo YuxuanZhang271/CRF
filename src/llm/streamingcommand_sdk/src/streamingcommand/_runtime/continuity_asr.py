@@ -1,8 +1,8 @@
-from .paths import model_path, worker_path
-"""Default GPU1 short-speech model with retained V15 long-speech decoding."""
+"""Route short speech while retaining V15 long-speech decoding."""
 import asyncio
 from types import SimpleNamespace
 
+from .paths import model_path, worker_path
 from .acoustic_continuity import CausalContinuity
 from .asr_backend import NativeASR, WHISPER
 from .decoding import decode_final

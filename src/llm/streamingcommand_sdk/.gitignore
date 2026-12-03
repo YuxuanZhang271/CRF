@@ -1,0 +1,27 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+build/
+dist/
+*.egg-info/
+*.log
+.DS_Store
+
+.test-config/
+.test-cache/
+.test-logs/
+
+# Local model resources and recordings are excluded from source releases.
+/src/streamingcommand/assets/models/
+/src/streamingcommand/assets/acoustic_stop/
+/src/streamingcommand/assets/yue_recognition/
+/src/streamingcommand/assets/yue_recognition_restored/
+*.safetensors
+*.onnx
+*.ckpt
+*.pt
+*.pth
+*.npz
+*.npy
+*.bin

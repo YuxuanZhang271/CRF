@@ -2,6 +2,7 @@
 
 import asyncio
 from collections import deque
+from contextlib import aclosing
 import copy
 import json
 import logging
@@ -39,19 +40,29 @@ def describe_event(event):
         text = 'Task triggering enabled.' if event['enabled'] else 'Task triggering disabled; recognition remains active.'
     elif kind == 'session.started':
         text = 'Microphone recognition active.'
+        if event.get('archive'):
+            text += f"\nRecognition archive: {event['archive']['directory']}"
     elif kind == 'transcript.final':
         text = f"Segment {event.get('segment_id')}: {ascii(event.get('text', ''))}"
     elif kind in ('command.final', 'command.feedback'):
-        text = f"Segment {event.get('segment_id')}: {event.get('status', 'Result')} {json.dumps(event.get('slots', {}), ensure_ascii=True)}"
+        # Acoustic command.final is an SDK detection, not a host task decision.
+        # The labeled stop_detected/fast_stop events report its actual outcome.
+        if event.get('source') == 'acoustic_stop':
+            return None, level
+        text = f"LLM result · Segment {event.get('segment_id')}: {event.get('status', 'Result')} {json.dumps(event.get('slots', {}), ensure_ascii=True)}"
         if event.get('question'):
             text += '\n' + event['question']
     elif kind == 'command.dispatch':
         result = event.get('result', {})
         text = f"Task {event.get('task_id')}: {result.get('error') or 'accepted'}"
+        if event.get('stop_path'):
+            text = f"{event['stop_path'].upper()} Stop · {text}"
         if not result.get('ok'):
             level = 'warning'
+    elif kind == 'command.stop_detected':
+        text = f"{event['stop_path'].upper()} Stop detected."
     elif kind == 'command.fast_stop':
-        text = f"Segment {event.get('segment_id')}: STOP word detected in {event.get('source')}; triggering Task 0 without LLM parsing."
+        text = f"Segment {event.get('segment_id')}: Stop accepted via {event.get('stop_path', 'text')}; requesting Task 0 and invalidating older voice commands."
     elif kind == 'command.waiting':
         text = event['message']
     elif kind == 'command.suppressed':
@@ -87,6 +98,7 @@ class LLMService:
         self._stream_id = 0
         self._owned_revision = None
         self._model_info = None
+        self._last_trigger = None
         self._model_loading_started = None
         self._model_loading = {'phase': 'idle', 'elapsed_s': None}
 
@@ -98,6 +110,7 @@ class LLMService:
                 loading['elapsed_s'] = time.monotonic() - self._model_loading_started
             return {'enabled': self._desired, 'phase': 'error' if error else self._phase, 'error': error,
                     'model_loading': loading,
+                    'last_trigger': copy.deepcopy(self._last_trigger),
                     'sequence': self._sequence, 'generation': self._generation,
                     'events': copy.deepcopy([e for e in self._events if e['sequence'] > after])}
 
@@ -109,7 +122,7 @@ class LLMService:
             state['models'] = copy.deepcopy(self._model_info)
         return state
 
-    def _publish(self, event):
+    def _publish(self, event, *, archive=None):
         diagnostic, level = describe_event(event)
         with self._lock:
             if event['type'] == 'command.error':
@@ -126,6 +139,12 @@ class LLMService:
                 self._model_loading = {'phase': 'loading', 'elapsed_s': 0.}
             elif event['type'] == 'llm.error' and self._model_loading['phase'] == 'loading':
                 self._finish_model_loading('error')
+            if event['type'] == 'command.dispatch' and event.get('result', {}).get('ok'):
+                self._last_trigger = {
+                    'path': event.get('stop_path') or 'llm', 'task_id': event['task_id'],
+                    'task_name': event['result'].get('task', {}).get('name'),
+                    'pending': bool(event['result'].get('pending')),
+                }
             self._sequence += 1
             row = {**copy.deepcopy(event), 'sequence': self._sequence,
                    'received_monotonic_s': time.monotonic(),
@@ -134,6 +153,8 @@ class LLMService:
             if diagnostic:
                 row.update(diagnostic=diagnostic, level=level)
             self._events.append(row)
+        if archive is not None:
+            archive(row)
         self.server.recorder.event('llm', row)
         if diagnostic:
             log.log({'error': logging.ERROR, 'warning': logging.WARNING}.get(level, logging.INFO),
@@ -248,20 +269,30 @@ class LLMService:
                 self._phase = 'closed'
 
     async def _listen(self, sdk):
+        # Keep the session archive open until in-flight dispatch acknowledgements arrive.
+        async with sdk.session() as session:
+            await self._listen_session(session)
+
+    async def _listen_session(self, session):
         seen = set()
         segments = {}
         stopped_segments = set()
+        detected_stops = set()
+        stop_sequence = 0
+        interrupted_through = None
         dispatches = set()
         failed = False
+        archive = session.record_application_event
         def dispatch(event, generation, revision=None):
-            job = asyncio.create_task(self._dispatch(event, generation, revision))
+            job = asyncio.create_task(self._dispatch(event, generation, revision, archive=archive))
             dispatches.add(job)
             def completed(task):
                 dispatches.discard(task)
                 if not task.cancelled() and task.exception() is not None:
                     error = task.exception()
                     self._publish({'type': 'command.error', 'message': str(error),
-                        'traceback': ''.join(traceback.format_exception(type(error), error, error.__traceback__))})
+                        'traceback': ''.join(traceback.format_exception(type(error), error, error.__traceback__))},
+                        archive=archive)
             job.add_done_callback(completed)
         audio_origin = time.monotonic()
         audio_samples = 0
@@ -283,7 +314,71 @@ class LLMService:
                 'clock': 'first_pcm_receive_minus_duration',
             }, pcm=pcm)
             audio_samples += samples
-        events = sdk.listen(device=self.device, audio_callback=record_audio)
+        async def recorded_microphone():
+            from streamingcommand.audio import microphone
+            async with aclosing(microphone(self.device)) as audio:
+                async for pcm in audio:
+                    record_audio(pcm)
+                    yield pcm
+
+        source = recorded_microphone()
+        events = session.stream(source)
+
+        def suppress_stop(event):
+            self._publish({'type': 'command.suppressed', 'segment_id': event.get('segment_id'),
+                           'stop_id': event.get('stop_id'), 'stop_path': event.get('stop_path'),
+                           'message': 'Stop already handled for this utterance.'}, archive=archive)
+
+        def detect_stop(event, path):
+            nonlocal stop_sequence
+            # Audio detections need their own identity: several can occur while
+            # ASR still points at the same segment (including segment -1).
+            identity = (path, event.get('segment_id'))
+            if path == 'audio':
+                identity += (event.get('audio_end_ms'), event.get('revision'))
+            if identity in detected_stops:
+                return
+            detected_stops.add(identity)
+            stop_sequence += 1
+            stop = {**event, 'stop_path': path, 'stop_id': stop_sequence}
+            self._publish({**stop, 'type': 'command.stop_detected'}, archive=archive)
+            if path != 'audio' and event.get('segment_id') in stopped_segments:
+                suppress_stop(stop)
+            else:
+                request_stop(stop, path)
+
+        def request_stop(event, path):
+            nonlocal interrupted_through
+            segment = event.get('segment_id')
+            # A PCM detector can fire before ASR opens a segment, or after an
+            # earlier segment ended. Its current LISTEN gate is authoritative.
+            # Text/LLM results retain the utterance's original gate generation.
+            with self._lock:
+                generation, _ = segments.get(segment, (None, None))
+                allowed = self._desired and not self._closed and (
+                    path == 'audio' or generation is not None and generation == self._generation)
+                if allowed:
+                    self._generation += 1
+                    stop_generation = self._generation
+            if not allowed:
+                reason = ('The control session is closing.' if self._closed else
+                          'LISTEN is off.' if not self._desired else
+                          'LISTEN changed since this utterance began.')
+                self._publish({'type': 'command.suppressed', 'segment_id': segment, 'stop_path': path,
+                               'stop_id': event['stop_id'], 'message': reason}, archive=archive)
+                return
+            cutoff = event.get('interrupted_through_segment_id', segment)
+            if cutoff is not None:
+                interrupted_through = cutoff if interrupted_through is None else max(interrupted_through, cutoff)
+            if segment is not None:
+                stopped_segments.add(segment)
+                segments[segment] = (None, None)
+            stop = {**event, 'type': 'command.fast_stop', 'source': event.get('source', event['type']),
+                    'stop_path': path, 'generation': stop_generation, 'status': 'EXECUTE', 'resolved': True,
+                    'slots': {'I': 'stop', 'T': 'none', 'P': 'none'}}
+            self._publish(stop, archive=archive)
+            dispatch(stop, stop_generation)
+
         try:
             async for event in events:
                 if self._closed:
@@ -293,45 +388,38 @@ class LLMService:
                     with self.server.node.control_lock, self._lock:
                         # An utterance must begin after the gate is enabled. Never
                         # execute speech from the disabled period on a later toggle.
-                        segments[segment] = (self._generation if self._desired else None,
+                        eligible = self._desired and (interrupted_through is None or segment > interrupted_through)
+                        segments[segment] = (self._generation if eligible else None,
                                              self.server.tasks.snapshot()['revision'])
                     if len(segments) > 512:
                         oldest = next(iter(segments))
                         segments.pop(oldest)
                         stopped_segments.discard(oldest)
                 self._publish({**event, 'session_audio_origin_monotonic_s': audio_origin})
-                if event['type'] in ('transcript.partial', 'transcript.final') and segment not in stopped_segments and has_stop_word(event.get('text')):
-                    with self._lock:
-                        generation, _ = segments.get(segment, (None, None))
-                        allowed = self._desired and generation is not None and generation == self._generation
-                        if allowed:
-                            # Invalidate every earlier in-flight command before asking
-                            # the shared controller to stop; late LLM results cannot restart it.
-                            self._generation += 1
-                            stop_generation = self._generation
-                    if allowed:
-                        stopped_segments.add(segment)
-                        segments[segment] = (None, None)
-                        stop = {'type': 'command.fast_stop', 'segment_id': segment,
-                                'revision': event.get('revision'), 'source': event['type'],
-                                'status': 'EXECUTE', 'resolved': True,
-                                'slots': {'I': 'stop', 'T': 'none', 'P': 'none'}}
-                        self._publish(stop)
-                        dispatch(stop, stop_generation)
-                        await asyncio.sleep(0)
+                if event['type'] in ('transcript.partial', 'transcript.final') and has_stop_word(event.get('text')):
+                    detect_stop(event, 'text')
+                    await asyncio.sleep(0)
+                    continue
                 if event['type'] == 'command.error':
                     continue  # One failed parse does not close the resident ASR/LLM workers.
                 if event['type'].endswith('.error'):
                     raise RuntimeError(event.get('message', 'Recognition failed.'))
                 if event['type'] not in ('command.final', 'command.feedback'):
                     continue
-                if segment in stopped_segments:
-                    self._publish({'type': 'command.suppressed', 'segment_id': segment,
-                                   'message': 'Stop already handled by the direct word trigger.'})
-                    continue
                 if not (event.get('resolved') and event.get('execute') and
                         event.get('status') == 'EXECUTE' and not event.get('clarification_required')
                         and not event.get('is_fake') and not event.get('skipped_reason')):
+                    continue
+                if event.get('source') == 'acoustic_stop' and event.get('slots', {}).get('I') == 'stop':
+                    detect_stop(event, 'audio')
+                    await asyncio.sleep(0)
+                    continue
+                if event.get('slots', {}).get('I') == 'stop':
+                    detect_stop(event, 'llm')
+                    await asyncio.sleep(0)
+                    continue
+                if segment in stopped_segments:
+                    suppress_stop(event)
                     continue
                 identity = (event.get('segment_id'), event.get('revision'), event.get('candidate_version'))
                 if identity in seen:
@@ -343,7 +431,7 @@ class LLMService:
                     await asyncio.sleep(0)  # Keep receiving Stop while device acknowledgements wait.
                 else:
                     self._publish({'type': 'command.suppressed', 'segment_id': segment,
-                                   'message': 'Task triggering disabled for this utterance.'})
+                                   'message': 'Task triggering disabled for this utterance.'}, archive=archive)
         except BaseException:
             failed = True
             with self._lock:
@@ -353,13 +441,16 @@ class LLMService:
             try:
                 await events.aclose()
             finally:
-                jobs = list(dispatches)
-                if failed or self._closed or asyncio.current_task().cancelling():
-                    for job in jobs:
-                        job.cancel()
-                await asyncio.gather(*jobs, return_exceptions=True)
+                try:
+                    await source.aclose()
+                finally:
+                    jobs = list(dispatches)
+                    if failed or self._closed or asyncio.current_task().cancelling():
+                        for job in jobs:
+                            job.cancel()
+                    await asyncio.gather(*jobs, return_exceptions=True)
 
-    async def _dispatch(self, event, generation, expected_revision=None):
+    async def _dispatch(self, event, generation, expected_revision=None, *, archive=None):
         from runtime.tasks import TaskCoordinator
         from scope.yolo import CATEGORIES
         def current_categories():
@@ -368,6 +459,10 @@ class LLMService:
             task_id = task_for(event['slots'])
             camera_selection = None
             def valid():
+                # Once accepted while LISTEN was on, Stop must finish even if
+                # another Stop or a gate toggle changes the generation.
+                if task_id == 0:
+                    return not self._closed
                 if not (self._desired and not self._closed and generation == self._generation):
                     return False
                 if camera_selection is not None:
@@ -422,13 +517,16 @@ class LLMService:
                 revision = result['task']['revision']
                 self._owned_revision = revision if task_id and result['task']['id'] == task_id else None
             self._publish({'type': 'command.dispatch', 'segment_id': event.get('segment_id'),
-                           'generation': generation, 'task_id': task_id,
-                           'http_status': code, 'result': result})
+                           'generation': generation, 'task_id': task_id, 'stop_path': event.get('stop_path'),
+                           'stop_id': event.get('stop_id'),
+                           'http_status': code, 'result': result}, archive=archive)
             if cancelled:
                 raise asyncio.CancelledError()
         except (ValueError, RuntimeError, OSError) as error:
             self._publish({'type': 'command.rejected', 'segment_id': event.get('segment_id'),
-                           'generation': generation, 'message': str(error)})
+                           'generation': generation, 'stop_path': event.get('stop_path'),
+                           'stop_id': event.get('stop_id'),
+                           'message': str(error)}, archive=archive)
 
     async def _stop_owned(self):
         revision, self._owned_revision = self._owned_revision, None

@@ -1,10 +1,12 @@
 # 验证范围
 
+以下保留上游当时的验证记录，不代表当前 V25 配置已完成同样的实机复测。当前样板使用 V25 和 step 336；录音识别需要显式传入自己的 WAV 路径。
+
 ## 2026-11-20 · 麦克风与粤语录音样板
 
-- 从 2026-11-13 的 Demo 麦克风录音截取 31.660–34.320 秒，得到 [2.66 秒粤语 WAV](../example/cantonese.wav)，PCM 与原录音对应区间一致。
-- 在 Linux CPU 上执行 `python example/recognize.py`，使用 [示例配置](../example/settings.json) 和已有的 Hugging Face 缓存。V17 ASR 定稿为「向上望少少。」，step 1392 Clarification 返回 `EXECUTE`，参数为 `I=bend`、`T=none`、`P=up`。
-- 执行 `python example/live_recognize.py` 时，通过模拟麦克风按实际采集节奏输入同一片段。SDK 请求默认输入，真模型输出转写预览、上述定稿和命令。发送 Ctrl+C 后，音频流停止并关闭，进程正常退出。物理麦克风待实机验证。 [麦克风样板](../example/live_recognize.py)
+- 验证使用 2026-11-13 的 Demo 麦克风录音中 31.660–34.320 秒的粤语音频。
+- 在 Linux CPU 上执行 `python examples/recognize.py`，使用 [示例配置](../examples/settings.json) 和已有的 Hugging Face 缓存。V17 ASR 定稿为「向上望少少。」，step 1392 Clarification 返回 `EXECUTE`，参数为 `I=bend`、`T=none`、`P=up`。
+- 执行 `python examples/live_recognize.py` 时，通过模拟麦克风按实际采集节奏输入同一片段。SDK 请求默认输入，真模型输出转写预览、上述定稿和命令。发送 Ctrl+C 后，音频流停止并关闭，进程正常退出。物理麦克风待实机验证。 [麦克风样板](../examples/live_recognize.py)
 
 ## 2026-11-20 · 共享 Hub 缓存和独立接入
 

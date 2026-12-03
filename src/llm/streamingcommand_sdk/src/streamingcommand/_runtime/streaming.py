@@ -73,6 +73,8 @@ class StreamingSession:
         self._cursor = 0
         self._active = None
         self._next_id = 0
+        self.interrupted_through = -1
+        self.observe_frame = None
         self._finals = deque()
         self._partial = None
         self._wake = asyncio.Event()
@@ -161,7 +163,9 @@ class StreamingSession:
             frame = bytes(self._pending[:FRAME_BYTES])
             del self._pending[:FRAME_BYTES]
             self._frame(frame, FRAME_SAMPLES)
-        # No model or network await: the audio receive loop remains independent.
+            if self.observe_frame is not None and self.observe_frame(frame, self._cursor):
+                # Give the priority event a chance to leave even for large SDK packets.
+                await asyncio.sleep(0)
 
     def _frame(self, frame, valid_samples):
         """Update pre-roll and speech state, triggering coalesced partials or a final at configured

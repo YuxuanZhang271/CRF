@@ -40,6 +40,7 @@
 - Preserve stop acknowledgements, input lease expiry, calibration/capability checks, RCM validity, and locks during task/Freedrive transitions.
 - Route accepted voice and dashboard tasks through the shared task coordinator. Keep task IDs synchronized with README and voice mappings.
 - LISTEN gates task triggering, not recognition. Disabling LISTEN leaves active tasks running; fast spoken Stop also requires LISTEN to be on.
+- Voice Stop has three independent paths: CPU acoustic detection, streaming transcript matching, and resolved LLM Stop. All pass through the shared coordinator and invalidate pending voice dispatch generations. Acoustic Stop may precede ASR segment creation; honor its interrupted segment cutoff and the current LISTEN gate. Text/LLM results remain bound to their utterance's LISTEN generation. Once accepted, a Stop must finish its acknowledgement even if LISTEN is subsequently disabled.
 - Preserve CB3 Freedrive's `teachMode()` / `endTeachMode()` compatibility calls unless the supported controller requirements change.
 - The pinned KDL parser uses the legacy `Joint.None` enum. `kinematics.py` adapts its non-moving joint converter for modern PyKDL's `Joint.Fixed`; retain the six-joint order and tip-speed validation when changing this compatibility boundary.
 - Treat `src/llm/streamingcommand_sdk/` as vendored source; retain licenses, notices, and provenance. `dependencies/kdl_parser` is the only declared submodule; preserve the recorded commit unless an update is requested.

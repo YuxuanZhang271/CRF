@@ -9,8 +9,8 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     __package__ = "streamingcommand._runtime"
 from . import device_policy
-from ..config import PUBLISHED_MODEL
 from .protocol import configure_protocol_stdio
+from ..config import PUBLISHED_MODEL
 
 
 def main():

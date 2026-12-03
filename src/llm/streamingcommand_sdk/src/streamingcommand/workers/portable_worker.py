@@ -46,7 +46,7 @@ def fixed_bias(tokenizer, context):
 
 class NativeBanks:
     """One loaded model; bank only differing parameters, preserve parameter addresses."""
-    def __init__(self, generator, primary, alternate):
+    def __init__(self, generator, primary, alternate, *, offload_base=False):
         """Verify both checkpoints and build the exact base and mix75 banks for differing live parameters."""
         import torch
         from safetensors import safe_open
@@ -55,6 +55,7 @@ class NativeBanks:
         model = generator.hf_model
         self.params = {}
         self.banks = {"base": {}, "mix75": {}}
+        self.host_bank = self.banks["base"] if offload_base and model.device.type == "cuda" else None
         indexes = [json.loads((Path(p) / "model.safetensors.index.json").read_text())["weight_map"] for p in (primary, alternate)]
         for name, param in model.named_parameters():
             if name not in indexes[0] or name not in indexes[1]:
@@ -66,7 +67,10 @@ class NativeBanks:
             if torch.equal(values[0].view(torch.int16), values[1].view(torch.int16)):
                 continue
             self.params[name] = param
-            self.banks["base"][name] = values[1].to(device=param.device, dtype=param.dtype)
+            if self.host_bank is None:
+                self.banks["base"][name] = values[1].to(device=param.device, dtype=param.dtype)
+            else:
+                self.host_bank[name] = values[1].to(dtype=param.dtype).pin_memory()
             mixed = torch.lerp(values[1].float(), values[0].float(), .75).to(torch.float16)
             self.banks["mix75"][name] = mixed.to(device=param.device, dtype=param.dtype)
         self.variant = "v15"
@@ -75,19 +79,27 @@ class NativeBanks:
 
     def select(self, variant):
         """Swap one bank in place, preserving parameter addresses for the resident engine."""
-        import torch
         if variant != self.variant and variant not in self.banks:
             raise ValueError("Unknown model bank")
         changed = variant != self.variant
         if changed:
-            with torch.no_grad():
-                for name, parameter in self.params.items():
-                    temporary = parameter.detach().clone()
-                    parameter.copy_(self.banks[variant][name])
-                    self.banks[variant][name].copy_(temporary)
-            self.banks[self.variant] = self.banks.pop(variant)
-            self.variant = variant
+            if self.variant == "base" and self.host_bank is not None and self.banks[variant] is not self.host_bank:
+                # Return the reference weights to RAM before exchanging the two GPU variants.
+                previous = next(name for name, values in self.banks.items() if values is self.host_bank)
+                self._swap(previous)
+            self._swap(variant)
         return {"variant": variant, "changed": changed, "cache_invalidated": changed}
+
+    def _swap(self, variant):
+        import torch
+        values = self.banks[variant]
+        with torch.no_grad():
+            for name, parameter in self.params.items():
+                temporary = parameter.detach().clone()
+                parameter.copy_(values[name], non_blocking=values is self.host_bank)
+                values[name].copy_(temporary, non_blocking=values is self.host_bank)
+        self.banks[self.variant] = self.banks.pop(variant)
+        self.variant = variant
 
 
 def build_engine(args):
@@ -105,8 +117,15 @@ def build_engine(args):
             raise RuntimeError("ASR GPU UUID mismatch")
     torch.set_num_threads(4)
     if backend == "native":
-        asr = NativeWindowsASR(args.model_dir, args.max_new_tokens, args.max_model_len, device=device)
-        bank = NativeBanks(asr.model, args.model_dir, args.alternate_model_dir) if args.alternate_model_dir else None
+        position_setting = os.environ.get("STREAMINGCOMMAND_ASR_RESTORE_AUDIO_POSITIONS")
+        asr = NativeWindowsASR(
+            args.model_dir, args.max_new_tokens, args.max_model_len, device=device,
+            restore_audio_positions=position_setting == "1",
+            switch_audio_positions=position_setting == "english",
+        )
+        bank = (NativeBanks(asr.model, args.model_dir, args.alternate_model_dir,
+                            offload_base=os.environ.get('STREAMINGCOMMAND_ASR_COMPACT_LORA') == '1')
+                if args.alternate_model_dir else None)
     elif backend == "vllm-builtin":
         os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"] = "0"
         os.environ["VLLM_USE_FLASHINFER_SAMPLER"] = "0"
@@ -142,7 +161,7 @@ def build_engine(args):
     return asr, bank, backend, actual_uuid
 
 
-def main():
+def main(*, engine_builder=None, context_bias=None, final_selection=None):
     """Serve portable ASR load, streaming, final decode, and shutdown operations over JSON lines."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--model-dir", required=True)
@@ -161,10 +180,11 @@ def main():
         print(json.dumps(value, ensure_ascii=False), file=protocol, flush=True)
     try:
         import numpy as np
-        asr, bank, backend, device_uuid = build_engine(args)
+        asr, bank, backend, device_uuid = (engine_builder or build_engine)(args)
         emit({"ok": True, "event": "ready", "backend": backend,
               "versions": {name: importlib.metadata.version(name) for name in ("torch", "transformers", "numpy")},
-              "engine_count": 1, "banks": bank.inventory if bank else None, "device_uuid": device_uuid})
+              "engine_count": 1, "banks": bank.inventory if bank else None, "device_uuid": device_uuid,
+              "audio_position_mode": getattr(asr, "active_audio_positions", None)})
     except Exception as exc:
         traceback.print_exc(file=sys.stderr)
         emit({"ok": False, "event": "startup_error", "error": str(exc)})
@@ -196,10 +216,15 @@ def main():
             if operation == "close":
                 emit({"ok": True, "op": "close"})
                 break
+            position_mode = request.get("audio_position_mode", "legacy")
+            switch_positions = getattr(asr, "audio_position_tables", None) is not None
+            if switch_positions:
+                asr.select_audio_positions(position_mode)
             variant = request.get("model_variant", "v15")
             selected = bank.select(variant) if bank else {"variant": "v15"}
             generations.clear()
             reuse = False
+            final_audit = {}
             if operation == "start":
                 state = asr.init_streaming_state(context=request.get("context", ""), language=request.get("language"),
                     chunk_size_sec=request.get("chunk_size_sec", .8), unfixed_chunk_num=request.get("unfixed_chunk_num", 2),
@@ -223,12 +248,12 @@ def main():
                             asr.finish_streaming_transcribe(state)
                     text, language, raw, processed = state.text, state.language, state._raw_decoded, len(state.audio_accum)
                 else:
-                    context, bias = fixed_bias(asr.processor.tokenizer, request.get("context", ""))
+                    context, bias = (context_bias or fixed_bias)(asr.processor.tokenizer, request.get("context", ""))
                     original_sampling = asr.sampling_params
                     asr.sampling_params = original_sampling.clone()
                     asr.sampling_params.logit_bias = bias
                     try:
-                        reuse = bool(request.get("reuse_stream_prefix") and state is not None and segment == request.get("segment_id")
+                        reuse = bool(position_mode == "legacy" and request.get("reuse_stream_prefix") and state is not None and segment == request.get("segment_id")
                             and state_variant == variant and request.get("context", "") == state.context and request.get("language") == state.force_language)
                         if reuse:
                             pcm = np.rint(audio * 32768).clip(-32768, 32767).astype(np.int16)
@@ -247,10 +272,15 @@ def main():
                             result = asr.transcribe((audio, 16000), context=context, language=request.get("language"))[0]
                     finally:
                         asr.sampling_params = original_sampling
-                    if len(generations) != 1:
+                    index = 0
+                    if final_selection is not None and not reuse:
+                        index, final_audit = final_selection()
+                        if not 1 <= len(generations) <= 2 or not 0 <= index < len(generations):
+                            raise AssertionError("Invalid final selection for the recorded ASR generations")
+                    elif len(generations) != 1:
                         raise AssertionError("Final ASR must use exactly one generation")
                     text, language = result.text, result.language
-                    raw = state._raw_decoded if reuse else "".join(t for g in generations for t in g["generated_texts"])
+                    raw = state._raw_decoded if reuse else "".join(generations[index]["generated_texts"])
                     processed = len(audio)
             else:
                 raise ValueError("Unknown operation")
@@ -259,6 +289,9 @@ def main():
                   "detected_language": language, "raw_decoded": raw, "audio_processed_samples": processed,
                   "audio_received_samples": processed, "audio_buffered_samples": 0, "generations": list(generations),
                   "shared_engine": selected, "final_stream_state_reused": reuse,
+                  **({"audio_position_mode": asr.active_audio_positions}
+                     if hasattr(asr, "active_audio_positions") else {}),
+                  **final_audit,
                   "next_prefix_tokens": max(0, len(ids) - state.unfixed_token_num) if state and state.chunk_id >= state.unfixed_chunk_num else 0})
         except Exception as exc:
             traceback.print_exc(file=sys.stderr)

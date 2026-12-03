@@ -130,6 +130,7 @@ button[data-key][data-held="true"]{outline:2px solid var(--hi);background:var(--
 .llm-line[data-partial="true"]{color:var(--dim)}
 .llm-line[data-command="true"]{border-left-color:var(--hi);background:var(--button-hover);color:var(--hi)}
 .llm-detail{display:block;color:var(--dim);font:11px/1.5 system-ui,sans-serif}
+.llm-trigger{margin:0 0 8px;color:var(--dim);font-size:11px;overflow-wrap:anywhere}
 #listen[aria-pressed="true"]{background:var(--hi);color:var(--on-hi)}
 .llm-heading{align-items:center;gap:8px}
 .llm-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:6px;margin-left:auto;min-width:0}

@@ -2,12 +2,14 @@
   "asr": {
     "backend": "native",
     "device": "auto",
-    "profile": "v17-yue-precision"
+    "profile": "v25-compact-lora"
   },
   "command": {
-    "model": "clarification-hybrid",
+    "model": "clarification-calibrated",
     "device": "auto",
-    "recognition_logic": "semantic-pair",
+    "recognition_logic": "original",
+    "acoustic_stop_backend": "zipformer",
+    "use_cuda_graphs": true,
     "candidates": {
       "I": [
         "track",
@@ -21,7 +23,8 @@
         "zoom in",
         "zoom out",
         "spray water",
-        "spray air"
+        "spray air",
+        "give"
       ],
       "T": [
         "liver",
@@ -39,7 +42,17 @@
         "knife",
         "none",
         "scissor",
-        "harmonic scalpel"
+        "harmonic scalpel",
+        "cotton swab",
+        "gauze",
+        "syringe",
+        "needle holder",
+        "retractor",
+        "scalpel",
+        "suction tube",
+        "specimen bag",
+        "suture",
+        "surgical clip"
       ],
       "P": [
         "forward",
@@ -52,6 +65,9 @@
       ]
     }
   },
+  "interval_ms": 800,
+  "endpoint_ms": 240,
+  "max_segment_ms": 16000,
   "models": {
     "asr": {
       "source": "local",
@@ -61,24 +77,36 @@
       "source": "local",
       "path": "../../../../../../../models/llm/hub/models--Qwen--Qwen3-ASR-1.7B/snapshots/7278e1e70fe206f11671096ffdd38061171dd6e5"
     },
-    "speech": {
-      "source": "local",
-      "path": "../../../../../../../models/llm/hub/models--humoiww--PhonoCommand-ASR/snapshots/ff8daaafd4a7fd4b396c2ffcab8da230d3c17a4f/silero_vad"
-    },
     "language": {
       "source": "local",
       "path": "../../../../../../../models/llm/hub/models--FunAudioLLM--SenseVoiceSmall/snapshots/3847d57b6bdf2dd8875cb1508d2af43d80a16bf7"
+    },
+    "speech": {
+      "source": "local",
+      "path": "../../../../../../../models/llm/hub/models--humoiww--PhonoCommand-ASR/snapshots/ff8daaafd4a7fd4b396c2ffcab8da230d3c17a4f/silero_vad"
     },
     "llm-base": {
       "source": "local",
       "path": "../../../../../../../models/llm/hub/models--Qwen--Qwen3.5-0.8B/snapshots/2fc06364715b967f1860aea9cf38778875588b17"
     },
-    "clarification-hybrid": {
+    "asr-lora": {
       "source": "local",
-      "expected_step": 1392,
-      "path": "../../../../../../../models/llm/hub/models--humoiww--PhonoCommand-LLM-0.8B/snapshots/d5217d0c486933822da027600d7ceb9ed2d9bfb7/clarification-hybrid"
+      "path": "../../../../../../../models/llm/hub/models--humoiww--PhonoCommand-ASR/snapshots/a306e206577dbf074e745974478b277999658eba/releases/20261130-v25/asr-lora"
+    },
+    "asr-yue-assets": {
+      "source": "local",
+      "path": "../../../../../../../models/llm/hub/models--humoiww--PhonoCommand-ASR/snapshots/56d26ecd59198d7a932c44fbf776465e10d6749a/releases/20261130-v25/asr-yue-assets"
+    },
+    "clarification-calibrated": {
+      "source": "local",
+      "path": "../../../../../../../models/llm/hub/models--humoiww--PhonoCommand-LLM-0.8B/snapshots/ea54076e5c0c4057f9e2b33eb7fbc02ac499284b/releases/20261130-v25/clarification-calibrated",
+      "expected_step": 336
+    },
+    "acoustic-stop": {
+      "source": "local",
+      "path": "../../../../../../../models/llm/hub/models--humoiww--PhonoCommand-Stop-KWS/snapshots/261a0fcdce6c572eed73aa7c3a11f8f07d20f534/releases/20261130-v25/timing-blend-25",
+      "variant": "timing-blend-25"
     }
   },
-  "offline": true,
   "cache_dir": "../../../../../../../models/llm"
 }

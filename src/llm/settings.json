@@ -5,11 +5,11 @@
     "num_workers": 4,
     "backend": "native",
     "device": "auto",
-    "profile": "v17-yue-precision"
+    "profile": "v25-compact-lora"
   },
   "command": {
     "num_workers": 4,
-    "model": "clarification-hybrid",
+    "model": "clarification-calibrated",
     "device": "auto",
     "recognition_logic": "original",
     "candidates": {
@@ -78,7 +78,9 @@
         "down"
       ]
     },
-    "use_cuda_graphs": false
+    "use_cuda_graphs": false,
+    "acoustic_stop": true,
+    "acoustic_stop_backend": "zipformer"
   },
   "models": {
     "asr": {
@@ -107,12 +109,36 @@
       "url": "https://huggingface.co/Qwen/Qwen3.5-0.8B",
       "revision": "2fc06364715b967f1860aea9cf38778875588b17"
     },
-    "clarification-hybrid": {
+    "asr-lora": {
+      "source": "huggingface",
+      "url": "https://huggingface.co/humoiww/PhonoCommand-ASR",
+      "revision": "a306e206577dbf074e745974478b277999658eba",
+      "subfolder": "releases/20261130-v25/asr-lora"
+    },
+    "asr-yue-assets": {
+      "source": "huggingface",
+      "url": "https://huggingface.co/humoiww/PhonoCommand-ASR",
+      "revision": "56d26ecd59198d7a932c44fbf776465e10d6749a",
+      "subfolder": "releases/20261130-v25/asr-yue-assets"
+    },
+    "clarification-calibrated": {
       "source": "huggingface",
       "url": "https://huggingface.co/humoiww/PhonoCommand-LLM-0.8B",
-      "revision": "d5217d0c486933822da027600d7ceb9ed2d9bfb7",
-      "subfolder": "clarification-hybrid",
-      "expected_step": 1392
+      "revision": "ea54076e5c0c4057f9e2b33eb7fbc02ac499284b",
+      "subfolder": "releases/20261130-v25/clarification-calibrated",
+      "expected_step": 336
+    },
+    "acoustic-stop": {
+      "source": "huggingface",
+      "url": "https://huggingface.co/humoiww/PhonoCommand-Stop-KWS",
+      "revision": "261a0fcdce6c572eed73aa7c3a11f8f07d20f534",
+      "subfolder": "releases/20261130-v25/timing-blend-25",
+      "variant": "timing-blend-25"
     }
+  },
+  "recording": {
+    "events": true,
+    "enabled": true,
+    "root_dir": "../../logs/llm/archives"
   }
 }

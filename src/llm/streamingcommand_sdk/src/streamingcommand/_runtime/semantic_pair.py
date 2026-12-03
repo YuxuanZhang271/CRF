@@ -59,6 +59,8 @@ class PairedCommandSession(CommandSession):
 
     def submit(self, event):
         """Invalidate a predecessor when an empty final or a pending clarification makes pairing unsafe."""
+        if event["segment_id"] <= self.interrupted_through:
+            return
         if event['type'] == 'transcript.final' and (not event['text'].strip() or self._pending_clarification):
             self._previous_unexecuted = None
         super().submit(event)
@@ -68,6 +70,11 @@ class PairedCommandSession(CommandSession):
         result = super().configure(candidates)
         self._previous_unexecuted = None
         return result
+
+    def interrupt(self, segment, delivered_history):
+        """Forget a predecessor on the old side of the acoustic stop."""
+        super().interrupt(segment, delivered_history)
+        self._previous_unexecuted = None
 
     async def clear_memory(self):
         """Clear the clarification state and forget the saved predecessor."""
@@ -130,6 +137,7 @@ class PairedCommandSession(CommandSession):
         # No rolling chains and no cache of already executable/clarified/old-config inputs.
         if (not previous and not executable(result) and not result.get('clarification_required')
                 and not result.get('clarification_id') and not self._pending_clarification
+                and event['segment_id'] > self.interrupted_through
                 and job['candidate_version'] == self.candidate_version):
             self._previous_unexecuted = dict(event=copy.deepcopy(event),
                 result=copy.deepcopy(result), history=copy.deepcopy(history),

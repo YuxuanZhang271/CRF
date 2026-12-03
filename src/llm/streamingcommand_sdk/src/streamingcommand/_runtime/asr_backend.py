@@ -16,7 +16,6 @@ import re
 import signal
 import time
 from datetime import datetime, timezone
-import wave
 
 import numpy as np
 
@@ -63,7 +62,7 @@ class NativeASR:
         """Configure interpreter, model, generation options, and ownership state without starting a worker.
         """
         if device != "auto" and device != "cpu" and not re.fullmatch(r"cuda:\d+", device):
-            raise ValueError("Native Qwen requires a device such as cuda:1")
+            raise ValueError("Native Qwen device must be auto, cpu or cuda:N (for example cuda:0)")
         self.device, self.gpu_uuid = resolve_device(device)
         self.model_dir = Path(model_dir or model_path("asr-base")).resolve()
         # The venv executable is a symlink. Resolving it selects the base
@@ -159,7 +158,7 @@ class NativeASR:
                 self.status["log_path"] = str(log_path)
                 self._stderr = log_path.open("wb")
                 environment = {**os.environ, **self.worker_environment}
-                environment.update(PYTHONUTF8='1', PYTHONIOENCODING='utf-8')
+                environment.update(PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
                 visible = worker_visibility(self.device, os.environ)
                 if self.status.get("backend") == "vllm" and not visible.isdecimal():
                     raise ValueError("Legacy vLLM requires a numeric CUDA_VISIBLE_DEVICES selector")
@@ -187,11 +186,7 @@ class NativeASR:
                 self.status["device_uuid"] = ready.get("device_uuid")
                 if self.warmup:
                     self._phase("warming")
-                    audio_path = ASSETS / "warmup.wav"
-                    with wave.open(str(audio_path), "rb") as audio:
-                        if (audio.getframerate(), audio.getnchannels(), audio.getsampwidth()) != (16000, 1, 2):
-                            raise RuntimeError("Warmup recording must be mono 16k PCM16")
-                        pcm = audio.readframes(16000)
+                    pcm = bytes(16000 * 2)
                     started = time.monotonic()
                     await self.request("transcribe", segment_id="warmup", context=self.context,
                                        language=self.language, audio_float32_b64=encode_pcm16(pcm))

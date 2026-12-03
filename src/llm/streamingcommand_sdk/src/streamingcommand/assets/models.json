@@ -1,4 +1,56 @@
 {
+  "acoustic-stop": {
+    "repo_id": "humoiww/PhonoCommand-Stop-KWS",
+    "revision": "261a0fcdce6c572eed73aa7c3a11f8f07d20f534",
+    "prefix": "releases/20261130-v25/timing-blend-25/",
+    "files": {
+      "KWS_PROFILE.json": {
+        "size": 254,
+        "sha256": "7190680c87e131e09cbe1c3fd0ba5bb8fccee995aac1ed6813fed72ee6f2c760"
+      },
+      "LICENSE": {
+        "size": 11544,
+        "sha256": "bbedc3fda3305820b977265f01b8619d87570a6739de3a5582c3464840f1e57a"
+      },
+      "README.md": {
+        "size": 316,
+        "sha256": "6de9e916d29b8a57e5aa4f740f9abc1a2ad67e9f621622b4bd1493d68986a11f"
+      },
+      "zipformer-start-tail.onnx": {
+        "size": 11367855,
+        "sha256": "62d75d4373d6fadeaeceb17f2e0479a6b008e3d10fc61702079c3887c0b8e39f"
+      },
+      "MANIFEST.json": {
+        "size": 621,
+        "sha256": "340a520b6208ff2235714d6bfdbba3759c5f427d249293d832c54a8b03f2ec2d"
+      }
+    },
+    "legacy": {
+      "repo_id": "humoiww/PhonoCommand-Stop-KWS",
+      "revision": "f2c718cf5dba1ecd9302464674e3be8667c3cc29",
+      "files": {
+        "zipformer-start-tail.onnx": {
+          "sha256": "9e78a2ff95e5a54bb1c4499723882d949061488077b023463b6f7f081e3d9ec3",
+          "size": 11367855
+        }
+      }
+    },
+    "local_variants": {
+      "zipformer-spray-recovery-20": {
+        "zipformer-start-tail.onnx": {
+          "sha256": "2e46447a71b00ff0bc4a2140f7c510e97e48a2a8eb2777afb7dc59dcae293eaa",
+          "size": 11367855
+        }
+      },
+      "timing-blend-25": {
+        "zipformer-start-tail.onnx": {
+          "sha256": "62d75d4373d6fadeaeceb17f2e0479a6b008e3d10fc61702079c3887c0b8e39f",
+          "size": 11367855
+        }
+      }
+    },
+    "variant": "timing-blend-25"
+  },
   "asr-base": {
     "repo_id": "Qwen/Qwen3-ASR-1.7B",
     "revision": "7278e1e70fe206f11671096ffdd38061171dd6e5",
@@ -247,5 +299,103 @@
       }
     },
     "expected_step": 1392
+  },
+  "asr-lora": {
+    "repo_id": "humoiww/PhonoCommand-ASR",
+    "revision": "a306e206577dbf074e745974478b277999658eba",
+    "prefix": "releases/20261130-v25/asr-lora/",
+    "files": {
+      "ASR_PROFILE.json": {
+        "size": 5271,
+        "sha256": "2971df73fb9f7a0a57ad4bc923c4115e84de637e7ed057873bce5065658dbc96"
+      },
+      "LICENSE": {
+        "size": 11544,
+        "sha256": "bbedc3fda3305820b977265f01b8619d87570a6739de3a5582c3464840f1e57a"
+      },
+      "README.md": {
+        "size": 321,
+        "sha256": "70624d869b1ac96ca360ecc40e2933e302086c911c1d13286bb6796d63697462"
+      },
+      "adapter_config.json": {
+        "size": 1120,
+        "sha256": "8b5374554ca43c3abab605f4cef3057766aa7d42bb90e1aa2f98d7e779c626d7"
+      },
+      "adapter_model.safetensors": {
+        "size": 27569352,
+        "sha256": "b16a229ee07176136cb1edff50898ee63515d594bf7b901308ca9e927871b9b5"
+      },
+      "MANIFEST.json": {
+        "size": 756,
+        "sha256": "fe863a38898ee491eaeb6724a8527aab922d8a1c37476cf69e55eef3fe17a76a"
+      }
+    }
+  },
+  "clarification-calibrated": {
+    "repo_id": "humoiww/PhonoCommand-LLM-0.8B",
+    "revision": "ea54076e5c0c4057f9e2b33eb7fbc02ac499284b",
+    "prefix": "releases/20261130-v25/clarification-calibrated/",
+    "files": {
+      "LICENSE": {
+        "size": 11544,
+        "sha256": "bbedc3fda3305820b977265f01b8619d87570a6739de3a5582c3464840f1e57a"
+      },
+      "README.md": {
+        "size": 327,
+        "sha256": "51911883a6697cbead423e3e5615fe68307a1a9ff75de6bdb4282194a93e3608"
+      },
+      "adapter/adapter_config.json": {
+        "size": 1297,
+        "sha256": "4357799a686bb3750e1b7dcd95bddabfa148c84eb9c3458da83d90ddc0377194"
+      },
+      "adapter/adapter_model.safetensors": {
+        "size": 22088304,
+        "sha256": "377d5a122cc126d567218d6e15a9e6d3f87141258d9f1a5123b0b67c9449d5c4"
+      },
+      "clarify_head.pt": {
+        "size": 18895,
+        "sha256": "b4c9b10b783923cfacb9939092e56dfdb76f14c553aa176a5e4771e3a6ae7702"
+      },
+      "endoscope-give.json": {
+        "size": 770,
+        "sha256": "5eb8a85e495a3dc6bf821dc6072b7daa77e6f9143bab5704708925e55f8b6e5f"
+      },
+      "experiment.json": {
+        "size": 58,
+        "sha256": "f23fdef6b17b13a04062d5851eaad7637c6b2e906393d0cb500df8a4c3616e03"
+      },
+      "head.safetensors": {
+        "size": 1640404,
+        "sha256": "f5802665572357aa761bcd47182ee0a0e1de9bb6013d546b7bba14b3a265ffac"
+      },
+      "integrity.json": {
+        "size": 603,
+        "sha256": "99b7edf2bc35cfee6e4eb5e743aaa2e739ca9dc6e0b686287c3b430ec64829de"
+      },
+      "MANIFEST.json": {
+        "size": 1331,
+        "sha256": "d1a4f1ad19d3991657040b31bdbd01fbf7368dec29d3109c7caad294bcb61ac9"
+      }
+    },
+    "expected_step": 336
+  },
+  "asr-yue-assets": {
+    "repo_id": "humoiww/PhonoCommand-ASR",
+    "revision": "56d26ecd59198d7a932c44fbf776465e10d6749a",
+    "prefix": "releases/20261130-v25/asr-yue-assets/",
+    "files": {
+      "mid_tower_short_prototypes.npz": {
+        "size": 1734470,
+        "sha256": "4e42ca9fe6cc1c45a0ed098d4c03b0911fe24d38e7e86bc5264ebe1d1f4e970b"
+      },
+      "projected_short_prototypes.npz": {
+        "size": 3571417,
+        "sha256": "c38e008829d5a45b799e0773137a6b26180b9d3e120108b9d205f0322ce70b36"
+      },
+      "sha256.json": {
+        "size": 211,
+        "sha256": "484977256ac57e6297a800a718fbcd76859dee5fe216bf1c139df294d4389ad9"
+      }
+    }
   }
 }
