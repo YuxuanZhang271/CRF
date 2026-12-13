@@ -1,0 +1,38 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>sn_control</name>
+  <version>0.0.0</version>
+  <description>TODO: Package description</description>
+  <maintainer email="coco@todo.todo">coco</maintainer>
+  <license>TODO: License declaration</license>
+
+  <depend>rclpy</depend>
+  <depend>std_srvs</depend>
+  <depend>action_msgs</depend> <!-- 声明 Action 终态与取消状态消息依赖 -->
+  <depend>geometry_msgs</depend> <!-- 声明手腕位姿、末端位置及坐标变换消息依赖 -->
+  <depend>std_msgs</depend> <!-- 声明手部可见性布尔消息与递送状态字符串依赖 -->
+  <depend>sensor_msgs</depend> <!-- 声明相机图像、标定信息或关节状态消息依赖 -->
+  <depend>control_msgs</depend> <!-- 将课程关节位置目标交给现有 FollowJointTrajectory 接口 -->
+  <depend>rcl_interfaces</depend> <!-- 启动前只读核对控制器连续插值参数 -->
+  <depend>trajectory_msgs</depend> <!-- 实机关节位置轨迹消息 -->
+  <depend>moveit_msgs</depend> <!-- 使用真实 URDF 模型和当前关节初值求逆运动学 -->
+  <exec_depend>python3-numpy</exec_depend> <!-- 课程 SE(3) 矩阵运算 -->
+  <exec_depend>python3-scipy</exec_depend> <!-- 等价实现课程 SO(3) 插值 -->
+  <depend>tf2_ros</depend> <!-- 声明历史采集时刻与实时末端坐标变换依赖 -->
+  <depend>tf2_geometry_msgs</depend>
+  <depend>wheeltec_mic_msg</depend> <!-- 声明现有语音命令消息依赖 -->
+  <depend>ur_dashboard_msgs</depend> <!-- 补齐主控制节点已使用的机器人仪表板接口依赖 -->
+
+  <test_depend>ament_copyright</test_depend>
+  <test_depend>ament_flake8</test_depend>
+  <test_depend>ament_pep257</test_depend>
+  <test_depend>python3-pytest</test_depend>
+
+  <depend>sn_control_interfaces</depend> <!-- 声明递送启动和抓取控制接口消息依赖 -->
+  <depend>sn_data</depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

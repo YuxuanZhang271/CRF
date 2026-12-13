@@ -1,0 +1,30 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>sn_hand_detect</name>
+  <version>0.0.0</version>
+  <description>TODO: Package description</description>
+  <maintainer email="timyitianxian@gmail.com">coco</maintainer>
+  <license>TODO: License declaration</license>
+
+  <depend>rclpy</depend>
+  <depend>std_srvs</depend>
+  <depend>ament_index_python</depend> <!-- 声明查找安装后手部模型共享路径的依赖 -->
+  <depend>geometry_msgs</depend> <!-- 声明手腕位姿、末端位置及坐标变换消息依赖 -->
+  <depend>sensor_msgs</depend> <!-- 声明相机图像、标定信息或关节状态消息依赖 -->
+  <depend>realsense2_camera_msgs</depend> <!-- 原始深度模式使用相机厂内外参消息 -->
+  <depend>std_msgs</depend> <!-- 声明手部可见性布尔消息与递送状态字符串依赖 -->
+  <depend>cv_bridge</depend> <!-- 声明 ROS 图像与 OpenCV 数组转换依赖 -->
+  <depend>tf2_ros</depend> <!-- 声明历史采集时刻与实时末端坐标变换依赖 -->
+  <depend>tf_transformations</depend> <!-- 声明四元数到齐次旋转矩阵转换依赖 -->
+  <depend>sn_control_interfaces</depend> <!-- 声明递送启动和抓取控制接口消息依赖 -->
+
+  <test_depend>ament_copyright</test_depend>
+  <test_depend>ament_flake8</test_depend>
+  <test_depend>ament_pep257</test_depend>
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

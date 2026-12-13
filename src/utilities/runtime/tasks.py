@@ -384,9 +384,40 @@ class TaskCoordinator:
         arm = 'disabled' if arm_result is None else 'unconfirmed' if arm_failure else 'confirmed'
         return error, arm, flex
 
+    def select_scrub(self, index, target, revision):
+        """Reserve one WebUI operation. Only the MQTT worker may publish it."""
+        s = self.server
+        with s.node.control_lock:
+            task = s.tasks.snapshot()
+            if (s.stopping or s.interrupting or task['id'] or task['error']
+                    or (s.relay is not None and s.relay.freedrive_busy())):
+                return {'error': 'Wait for local tasks, stopping and Freedrive to finish.'}, 409
+            try:
+                s.scrub.reserve(index, target, revision)
+            except ValueError as error:
+                return {'error': str(error)}, 400
+            except RuntimeError as error:
+                return {'error': str(error)}, 409
+        return {'ok': True}, 202
+
+    def _stop_scrub(self):
+        scrub = getattr(self.server, 'scrub', None)
+        if scrub is not None:
+            # Never make local hardware acknowledgement depend on MQTT.
+            try:
+                scrub.request_stop()
+            except Exception:
+                log.exception('Scrub Nurse STOP unconfirmed. Continuing local stop.')
+
+    def _withdraw_scrub(self):
+        scrub = getattr(self.server, 'scrub', None)
+        if scrub is not None:
+            scrub.interrupt()
+
     def begin_session_stop(self):
         """Called under control_lock by the dashboard before its PolyScope Stop."""
         self.server.stopping = True
+        self._stop_scrub()
         self.server.executor.cancel()
         self._settled.clear()
 
@@ -400,6 +431,7 @@ class TaskCoordinator:
             dashboard_stop = s.stopping
             pending = dashboard_stop or s.interrupting
             s.stopping = True
+            self._withdraw_scrub()
             s.executor.cancel()
             if not pending:
                 requests = self._request_interrupt()
@@ -430,6 +462,8 @@ class TaskCoordinator:
                 return {'error': 'Voice command expired.'}, 409
             if expected_revision is not None and s.tasks.snapshot()['revision'] != expected_revision:
                 return {'error': 'Task changed after the voice command started.'}, 409
+            if not task_id and not s.stopping:
+                self._stop_scrub()
             if s.interrupting and not task_id and not s.stopping:
                 # The first requester still owns the hardware acknowledgement.
                 task = s.tasks.select(0)

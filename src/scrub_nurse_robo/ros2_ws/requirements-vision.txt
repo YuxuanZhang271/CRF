@@ -1,0 +1,14 @@
+# Python 3.10 dependencies shared with ROS 2 Humble (keep NumPy below 2).
+numpy>=1.26.4,<2
+opencv-python==4.11.0.86
+opencv-contrib-python==4.11.0.86
+mediapipe==0.10.21
+jax==0.4.30
+jaxlib==0.4.30
+pyrealsense2
+ultralytics>=8.4.0,<9
+pynput
+transforms3d>=0.4.2
+torch==2.6.0
+torchvision==0.21.0
+tf-transformations @ git+https://github.com/DLu/tf_transformations.git@ef0374daca8f35dd0ee641de8a92e50b73123fec

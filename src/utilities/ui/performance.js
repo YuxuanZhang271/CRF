@@ -12,6 +12,16 @@
   const percent = value => Number.isFinite(value) ? `${value.toFixed(1)}%` : '—';
   const gib = value => Number.isFinite(value) ? `${(value / 1073741824).toFixed(1)} GB` : '—';
 
+  let latency = [];
+  const mqtt = get('performance-mqtt');
+  function updateLatency(samples) {
+    if (!mqtt) return;
+    latency = samples || [];
+    const last = latency.at(-1);
+    mqtt.textContent = last ? `${last.ms.toFixed(1)} ms` : '—';
+    mqtt.title = last ? `Last first reply ${last.age_s.toFixed(1)} s ago` : 'No first reply in the last 60 s';
+  }
+
   function series(state) {
     if (!state) return [];
     if (metric === 'gpu') return (state.gpus || []).map((gpu, index) => ({
@@ -28,9 +38,29 @@
   }
 
   function render() {
-    const rows = series(latest);
     const lines = get('performance-lines'), legend = get('performance-legend');
     lines.replaceChildren(); legend.replaceChildren();
+    const axis = panel.querySelectorAll('.performance-axis span');
+    if (metric === 'mqtt') {
+      const peak = Math.max(10, ...latency.map(point => Math.ceil(point.ms / 10) * 10));
+      axis[0].textContent = peak + ' ms';
+      axis[1].textContent = '0 ms';
+      get('performance-chart').setAttribute('aria-label', 'Scrub Nurse first reply latency in milliseconds over the last 60 seconds');
+      for (const point of latency) {
+        const dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+        dot.setAttribute('cx', 237 - point.age_s * 3.9);
+        dot.setAttribute('cy', 87 - 84 * point.ms / peak);
+        dot.setAttribute('r', 2.5);
+        dot.setAttribute('fill', 'var(--hi)');
+        lines.appendChild(dot);
+      }
+      get('performance-detail').textContent = mqtt.title;
+      get('performance-note').textContent = 'Command to first reply, including gateway processing. No idle probes.';
+      return;
+    }
+    axis[0].textContent = '100%';
+    axis[1].textContent = '0%';
+    const rows = series(latest);
     get('performance-chart').setAttribute('aria-label', `${metric.toUpperCase()} usage over the last 60 seconds, 0 to 100 percent`);
     const end = latest?.sampled_at;
     for (const row of rows) {
@@ -115,6 +145,7 @@
       if (!response.ok) throw new Error('Unavailable');
       const state = await response.json();
       if (stopped) return;
+      updateLatency(state.mqtt_latency);
       if (state.status !== 'ready' || !Number.isFinite(state.sampled_at) ||
           !Number.isFinite(state.sample_age_s) || state.sample_age_s > 5) {
         clear(state.error || (state.status === 'starting' ? 'Starting monitor…' : 'Performance data unavailable.'));
@@ -134,7 +165,10 @@
       }
       render();
     } catch (error) {
-      if (!stopped) clear('Performance monitor disconnected. Reconnecting…');
+      if (!stopped) {
+        updateLatency([]);
+        clear('Performance monitor disconnected. Reconnecting…');
+      }
     } finally {
       clearTimeout(timeout);
       if (!stopped) timer = setTimeout(poll, 1000);

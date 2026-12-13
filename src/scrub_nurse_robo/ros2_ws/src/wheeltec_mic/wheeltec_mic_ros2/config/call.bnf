@@ -1,0 +1,8 @@
+﻿#BNF+IAT 1.0 UTF-8;
+!grammar call;
+
+!slot <command>;
+!start <callstart>;
+
+<callstart>:<command>;
+<command>:抓取|复位|递送;

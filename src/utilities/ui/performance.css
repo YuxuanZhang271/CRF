@@ -12,6 +12,7 @@
 .performance-metrics button{padding:6px 2px;font:10px/1.4 system-ui,sans-serif;min-width:0}
 .performance-metrics strong{display:block;font:600 12px/1.5 ui-monospace,Consolas,monospace}
 .performance-metrics button[aria-pressed="true"]{border-color:var(--hi);background:var(--selection);color:var(--fg)}
+.performance-metrics [data-performance-metric="mqtt"]{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;padding:3px 8px}
 .performance-plot{display:flex;gap:4px;height:90px;margin-top:12px;min-width:0}
 .performance-axis{display:flex;flex-direction:column;justify-content:space-between;flex:none;font:9px ui-monospace,monospace;color:var(--dim)}
 #performance-chart{display:block;flex:1;width:0;height:90px;overflow:hidden}

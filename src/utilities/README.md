@@ -4,6 +4,7 @@ Utilities used across robot, voice, and perception packages live here. Import th
 
 | Folder | Contents |
 |---|---|
+| [mqtt_broker/](mqtt_broker/README.md) | Windows Mosquitto lifecycle, ACL, gateway heartbeat, task requests and independent STOP status |
 | `runtime/` | Task coordinator, status snapshots, recording writer, diagnostics, keyboard handling, and performance monitor |
 | `recording/` | Read-only recording index, desktop viewer, and browser replay server |
 | `tools/` | Model and asset preparation |
@@ -22,7 +23,7 @@ python src/utilities/recording/server.py
 
 Producers use `runtime/events.py` to deliver events to the recorder. A failed delivery is reported to diagnostics at most once per event type every five seconds. Those reports bypass the recording log handler. The affected event may be missing from replay. Explicit recording start and stop requests still return their own errors.
 
-The browser viewer listens at `http://127.0.0.1:8081/viewer`. Cross-PC recording and merged replay remain planned; see [`../../communication_protocol.md`](../../communication_protocol.md).
+The browser viewer listens at `http://127.0.0.1:8081/viewer`. The [recording plan](../../PLAN.md#33-集中录制回放与时延) covers a single session on `flex-endo` with local and incoming `scrub-nurse` data.
 
 ## Model preparation
 

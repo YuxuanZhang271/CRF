@@ -1,0 +1,38 @@
+joint_names:
+  - shoulder_pan_joint
+  - shoulder_lift_joint
+  - elbow_joint
+  - wrist_1_joint
+  - wrist_2_joint
+  - wrist_3_joint
+
+viewpoints:
+  - name: left
+    joints: [-2.692796, -1.018, 1.009, -1.527, -1.999, 0.454]
+    move_seconds: 5
+    dwell_seconds: 1.0
+
+  - name: middle
+    joints: [-3.145796, -1.004, 0.733, -1.281, -1.571, 0.003]
+    move_seconds: 5
+    dwell_seconds: 1.0
+
+  - name: right
+    joints: [-3.570796, -1.067, 0.896, -1.222, -1.224, -0.430]
+    move_seconds: 5
+    dwell_seconds: 1.0
+
+  - name: top_view
+    joints: [-3.141796, -0.936, 0.454, -1.099, -1.571, 0.000]
+    move_seconds: 5
+    dwell_seconds: 1.0
+
+  - name: back
+    joints: [-3.141796, -1.650, 1.792, -2.080, -1.571, 0.000]
+    move_seconds: 5
+    dwell_seconds: 1.0
+
+  - name: front
+    joints: [-3.141796, -0.570, 0.208, -1.034, -1.571, 0.057]
+    move_seconds: 5
+    dwell_seconds: 1.0

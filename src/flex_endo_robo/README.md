@@ -12,6 +12,18 @@ This package connects the UR5 arm and flexible-endoscope mechanism to the CRF ap
 
 See the [source architecture guide](../README.md) and the root [Run instructions](../../README.md#run).
 
+## KDL startup check
+
+The launcher checks KDL imports before starting the native driver when FlexEndo is enabled. The relay still validates the URDF chains and six-joint order before connecting to the robot. Tip-speed limiting requires this check.
+
+An editable install can keep the previous checkout path after the project moves. With PyKDL installed in `crf`, install the pinned local parser from the repository root as a regular package.
+
+```powershell
+conda activate crf
+python -m pip install --no-index --no-deps --no-build-isolation --force-reinstall ./dependencies/kdl_parser
+python -m unittest discover -s tests -p test_kinematics_compat.py
+```
+
 ## Hardware and settings
 
 The default profile is `config/flex-endo.example.json`; create `config/flex-endo.local.json` for PC-specific settings. The profile controls the robot address, relay port, URDF/RCM geometry, Flex driver build and feedback mode, gas COM port, water velocity, and camera calibration.

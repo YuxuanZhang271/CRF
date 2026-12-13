@@ -1,0 +1,45 @@
+/**: # 当前加载本配置的 ROS 节点
+  ros__parameters: # 按 visual_servo_course-main 的 PBVS 方法控制手部追踪
+    use_fixed_grasp_depth: true # 器具抓取高度：true 使用各器具固定 world Z；false 使用深度相机解算的 world Z，接近与抬升偏移不变
+    grasp_joint_velocity_rad_s: 0.5 # 平滑抓取六轴速度预算，规划使用 80%
+    grasp_joint_acceleration_rad_s2: 1.0 # 平滑抓取六轴加速度预算，规划使用 80%
+    grasp_cartesian_step_m: 0.005 # MoveIt 笛卡尔路径采样步长
+    grasp_blend_m: 0.01 # 在预抓取平面上方圆滑过渡到垂直下探
+    grasp_arrival_position_m: 0.005 # 执行完成后，夹爪动作前核对的实际 TCP 位置误差
+    grasp_arrival_rotation_rad: 0.05 # 夹爪动作前核对的实际 TCP 姿态误差
+    release_after_delivery: true # 保持原有自动张爪选项；仅到位、手部稳定且实际停稳后执行
+    delivery_frame: world # 手部和真实 TCP 使用的公共坐标系
+    delivery_tcp_frame: tcp # 使用当前实机 URDF 的末端帧，不采用课程 MuJoCo 几何
+    delivery_offset: [0.1, 0.0, 0.1] # 保留原递送偏移：TCP 相对手掌的世界坐标位移，单位米
+    delivery_keep_vertical_down: true # true：TCP +Z 保持朝向 world -Z（夹爪垂直向下）；false：沿用实测朝向；修改后重启节点
+    delivery_use_start_pose: true # 开始递送时没看到有效手，先以连续五次轨迹移动到预设关节位置；途中见手直接转入原 tracking
+    delivery_start_pose_deg: [-180.0, -95.0, 96.0, -95.0, -90.0, 0.0] # 递送找手起始位置，单位度；依次为肩转、肩抬、肘、腕一、腕二、腕三
+    delivery_start_pose_tolerance_rad: 0.02 # 起始关节位置到位容差，约一点一五度；到位且停稳后静止等手，不会张爪
+    delivery_control_rate_hz: 50.0 # 状态和反馈检查频率，运动中也检查丢手及停止请求
+    delivery_replan_rate_hz: 20.0 # PBVS 和 IK 的最大更新频率，不再等待上一轨迹结束
+    delivery_trajectory_min_duration_sec: 0.4 # 每次有限五次轨迹的最短虚拟时长，后续目标可在结束前直接接替
+    delivery_feedback_timeout_sec: 0.25 # 实测关节、控制器参考及 UR 速度缩放反馈的最大允许年龄
+    delivery_response_timeout_sec: 0.5 # 配置查询、IK 和目标接受的响应期限；不用于等待已接替目标的终态
+    delivery_execution_margin_sec: 3.0 # 按 UR 缩放累计的执行及旧目标终态余量，旧终态允许等待替代轨迹结束
+    delivery_ik_max_joint_step_rad: 0.5 # 拒绝单步跨圈或突变的 IK 解，六轴任意一轴超过该角度即跳过
+    delivery_pbvs_kp: 0.5 # 课程 main_pbvs 的每步比例系数，无量纲，不是每秒增益
+    delivery_max_translation_step_m: 0.04 # 课程 PBVS 每次迭代的最大平移增量，单位米/步
+    delivery_max_rotation_step_rad: 0.08726646259971647 # 课程 PBVS 每次迭代最大转角，五度；开启垂直朝下时同样按此限制逐步转正
+    delivery_position_tolerance_m: 0.025 # 保留原递送位置到位容差，单位米
+    delivery_rotation_tolerance_rad: 0.008726646259971648 # 课程旋转收敛阈值，零点五度，单位弧度
+    delivery_workspace_enabled: true # 保留原工作区开关；将实际起点附近范围传给课程的工作区裁剪
+    delivery_workspace_half_extent_m: [0.7, 0.7, 0.4] # 保留原实际起点附近 XYZ 半宽，避免照搬课程仿真正 X 坐标边界
+    delivery_joint_velocity_rad_s: 1.5 # 关节速度预算，单位弧度每秒；轨迹规划使用百分之八十，为反馈和通信延迟留余量
+    delivery_joint_acceleration_rad_s2: 3.0 # 关节加速度预算，单位弧度每二次方秒；同样保留百分之二十余量
+    delivery_trajectory_rate_hz: 50.0 # 兼容旧 LSPB 配置保留，新执行由控制器插值，不再按此频率发送轨迹采样点
+    delivery_pose_timeout_sec: 1.5 # 手部测量与实际反馈时效，超时暂停，不继续追旧目标
+    delivery_start_hand_wait_sec: 5.0 # 启动就绪等待期限，以及到达 start_pose 后静止等手的期限；不包括初始移动的执行时间
+    delivery_hand_missing_frames: 5 # 连续无效检测达到此帧数才暂停
+    delivery_hand_lost_timeout_sec: 3.0 # 丢手暂停后允许恢复的时间，单位秒；没有跟踪总时限
+    delivery_hand_stable_hold_sec: 3.0 # 保留原手部稳定持续时间，单位秒
+    delivery_hand_stable_radius_m: 0.02 # 保留原手部稳定窗口半径，单位米
+    delivery_release_min_samples: 4 # 释放前的最少独立有效手部样本数
+    delivery_stopped_velocity_rad_s: 0.02 # 仅启动、丢手恢复和最终释放等阶段确认实际停稳，正常追踪不再逐段等待停稳
+    delivery_cancel_timeout_sec: 3.0 # 仅用于取消后等待真实停止确认的期限，已与 IK、轨迹执行余量解耦
+    delivery_stop_settle_sec: 0.2 # 最新目标终态确认后，持续实测与参考停稳这么久，才回收已被接替但未返回结果的旧句柄
+    delivery_release_service_timeout_sec: 10.0 # 既有夹爪释放服务的响应期限，单位秒

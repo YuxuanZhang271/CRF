@@ -1,0 +1,9 @@
+string target
+# Use the result pose instead of publishing on the legacy pose topic.
+bool return_pose
+---
+bool success
+string message
+geometry_msgs/PoseStamped target_pose
+---
+string stage

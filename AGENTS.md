@@ -2,12 +2,12 @@
 
 ## Start here
 
-- Read [README.md](README.md) for the supported launcher, recording, and task overview.
+- Read [README.md](README.md) for the supported launcher and recording. See [TASKS.md](TASKS.md) for the HYBRID voice command list.
 - Read [src/README.md](src/README.md) for source architecture and the component guides.
 - For voice work, also read [src/llm/README.md](src/llm/README.md) and the relevant vendored SDK documentation.
 - Use the source-of-truth table and validation guidance below for code and testing details.
-- Keep README focused on the supported launcher, recording, and task overview. Put implementation rationale in this file or relevant code documentation.
-- Task references are consolidated into README. Update its task section when behavior changes; do not reintroduce removed setup/configuration/operation/shortcut/troubleshooting sections unless requested.
+- Keep README focused on the supported launcher and recording. Put implementation rationale in this file or relevant code documentation.
+- Keep the task table in TASKS.md. Document any differences between its Index and runtime IDs there. Do not reintroduce removed README sections unless requested.
 
 ## Environment and entry points
 
@@ -15,7 +15,7 @@
 - Full hardware deployment: Windows, PowerShell, UR5 RTDE, native GTS Flex driver, and DirectShow camera. The supported user launcher is `src/flex_endo_robo/flex_endo/Start-FlexControl.ps1`; `src/app.py` is its internal web-app backend.
 - Launcher switches: `-NoFlexEndo` disables UR5 and Flex hardware, `-NoLLM` skips ASR+LLM, and `-NoSCOPE` keeps camera preview but disables CV inference.
 - Driver solution: `src/flex_endo_robo/flex_endo/FlexEndoscopeDriver.sln`; the default profile uses Debug **x86**, built with MSVC v143. The profile may select Release. Executable output: `build/Win32/<Configuration>/FlexEndoscopeDriver.exe` relative to the solution directory.
-- The default launcher runs planned feedback on physical hardware. `-NoFlexEndo` skips both UR5 and Flex connections and does not start the native driver; camera preview still requires a camera.
+- The default launcher runs planned feedback on physical hardware. `-NoFlexEndo` skips both UR5 and Flex connections and does not start the native driver. Camera preview still requires a camera. Remote Scrub Nurse controls remain independent.
 - With `-NoFlexEndo`, the app connects to neither robot device. Unless disabled with `-NoLLM`, the speech service still starts. Speech models are downloaded ahead of time and loaded from cache.
 - `src/utilities/recording/server.py` and `src/utilities/recording/viewer.py` inspect saved sessions without opening hardware connections.
 
@@ -33,7 +33,7 @@
 | Model checkpoints and preparation | `src/utilities/tools/prepare_models.py`, `src/llm/settings.json`, `src/scope/catalog.py`, `src/scope/yolo.py` |
 | Voice dispatch, gating, Stop | `src/llm/service.py`, `mapping.py`, `fast_stop.py` in the same directory |
 | Recording format and replay | `src/utilities/runtime/status.py`, `src/utilities/recording/viewer.py`, `src/utilities/recording/server.py`, `src/utilities/ui/recording.*` |
-| MQTT protocol and planned dual-PC integration | `communication_protocol.md` |
+| MQTT broker, Dashboard tasks and ROS 2 gateway | [Windows MQTT](src/utilities/mqtt_broker/README.md), `src/utilities/mqtt_broker/client.py`, `session.py`, [remote sources](src/scrub_nurse_robo/README.md) |
 | Diagnostics | `src/utilities/runtime/diagnostics.py` |
 
 ## Working conventions
@@ -41,8 +41,8 @@
 - Preserve unrelated working-tree edits. Scope changes to the user's request.
 - Use hardware-free validation for routine code work. Launchers and motion endpoints can operate real devices; use them only within the user's requested hardware workflow.
 - Preserve stop acknowledgements, input lease expiry, calibration/capability checks, RCM validity, and locks during task/Freedrive transitions.
-- Route accepted voice and dashboard tasks through the shared task coordinator. Keep task IDs synchronized with README and voice mappings.
-- The dual-PC architecture in `communication_protocol.md` is a plan, not current runtime behavior: `flex-endo` hosts ASR+LLM, each PC records its own source data, and MQTT carries commands and status rather than raw high-rate media/state. Preserve this distinction until the integration is implemented.
+- Route accepted voice and dashboard tasks through the shared task coordinator. Keep runtime IDs synchronized with voice mappings and the runtime notes in TASKS.md.
+- The Windows app manages Mosquitto. Only the WebUI can request remote tasks 1, 17 and 18. Do not treat gateway heartbeat as arm feedback or local Stop as remote acknowledgement. Task 0 queues an independent priority STOP request when online. The original gateway can return BUSY and the controller rejects unsupported actions. Test the Windows adapter with loopback and simulated peers. Preserve the original ROS 2 source copy without importing it, configuring its dependencies or running its tests. Full telemetry and centralized recording remain planned.
 - Keep the PowerShell launcher as the documented entry point. Its public switches are `-NoFlexEndo`, `-NoLLM`, and `-NoSCOPE`; `src/app.py` remains an internal backend. `-NoSCOPE` must leave camera preview operational while avoiding detector and stage-inference workers; tracking must be rejected when SCOPE is disabled.
 - `-NoLLM` must skip ASR+LLM startup and leave the dashboard's LISTEN control disabled without treating the intentionally disabled service as a runtime failure.
 - Load editable device settings from complete JSON profiles in `config/`; prefer the matching `*.local.json` override when present and keep those local files gitignored. The PowerShell launcher and Python app must resolve the same profile. Keep `src/utilities/constants.py` for shared identifiers and invariant choices, not per-machine addresses or ports; preserve motion safety bounds in code.

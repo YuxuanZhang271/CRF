@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>sn_calibration_eye_to_hand</name>
+  <version>0.1.0</version>
+  <description>UR5e and stationary RealSense eye-to-hand calibration using the shared sn_calibration collection and MATLAB workflow.</description>
+  <maintainer email="nanjun@example.com">nanjun</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>python3-setuptools</buildtool_depend>
+  <exec_depend>sn_calibration</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>realsense2_camera</exec_depend>
+  <export><build_type>ament_python</build_type></export>
+</package>

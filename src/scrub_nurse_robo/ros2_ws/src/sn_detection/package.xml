@@ -1,0 +1,28 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>sn_detection</name>
+  <version>0.0.0</version>
+  <description>TODO: Package description</description>
+  <maintainer email="coco@todo.todo">coco</maintainer>
+  <license>TODO: License declaration</license>
+
+  <depend>rclpy</depend>
+  <depend>sensor_msgs</depend>
+  <exec_depend>sn_hand_detect</exec_depend> <!-- 共用两种深度模式的关键点采样几何 -->
+  <depend>realsense2_camera_msgs</depend> <!-- 原始深度到彩色的标定外参 -->
+  <depend>geometry_msgs</depend>
+  <depend>cv_bridge</depend>
+  <depend>std_srvs</depend>
+  <depend>sn_control_interfaces</depend>
+  <exec_depend>message_filters</exec_depend>
+
+  <test_depend>ament_copyright</test_depend>
+  <test_depend>ament_flake8</test_depend>
+  <test_depend>ament_pep257</test_depend>
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

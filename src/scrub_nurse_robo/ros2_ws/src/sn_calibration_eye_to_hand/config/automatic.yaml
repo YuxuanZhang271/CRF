@@ -1,0 +1,15 @@
+sn_calibration_eye_to_hand_capture:
+  ros__parameters:
+    viewpoints_file: '' # 必须显式提供眼在手外专用视点；不复用原眼在手上路径
+    capture_group: handeye
+    trajectory_action: /scaled_joint_trajectory_controller/follow_joint_trajectory
+    controller_state_topic: /scaled_joint_trajectory_controller/controller_state
+    controller_node: /scaled_joint_trajectory_controller
+    auto_joint_velocity_rad_s: 0.15
+    auto_joint_acceleration_rad_s2: 0.3
+    auto_target_tolerance_rad: 0.02
+    auto_input_timeout_sec: 15.0
+    auto_motion_timeout_sec: 300.0
+    auto_settle_timeout_sec: 30.0
+    auto_goal_response_timeout_sec: 3.0
+    auto_cancel_timeout_sec: 5.0

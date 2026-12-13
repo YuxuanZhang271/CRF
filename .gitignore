@@ -129,6 +129,20 @@ log/
 .catkin_tools/
 colcon.meta
 
+# Keep the imported ROS sources intact on disk. Exclude vendor runtime
+# data, generated grammars, device identifiers and local simulator state.
+/src/scrub_nurse_robo/ros2_ws/**/.vol/
+/src/scrub_nurse_robo/ros2_ws/**/tmp/
+/src/scrub_nurse_robo/ros2_ws/**/GrmBuilld/
+/src/scrub_nurse_robo/ros2_ws/**/*.cache
+/src/scrub_nurse_robo/ros2_ws/**/*.jet
+/src/scrub_nurse_robo/ros2_ws/**/*.bin
+/src/scrub_nurse_robo/ros2_ws/**/*.sqlite3*
+/src/scrub_nurse_robo/ros2_ws/src/wheeltec_mic/**/msc.cfg
+/src/scrub_nurse_robo/ros2_ws/src/wheeltec_mic/**/vtn.ini
+/src/scrub_nurse_robo/ros2_ws/src/wheeltec_mic/**/mic_init.launch.py
+/src/scrub_nurse_robo/ros2_ws/src/wheeltec_mic/**/voice_control.cpp
+
 # URDF/Xacro generated files
 *.urdf.bak
 *.xacro.bak
@@ -140,6 +154,10 @@ colcon.meta
 logs/
 recordings/
 *.pid
+
+# Windows Mosquitto install, generated ACL/password files and process lock
+/src/utilities/mqtt_broker/.runtime/
+/src/utilities/mqtt_broker/.state/
 
 # ---------------------------------------------------------
 # Downloaded model weights / local caches

@@ -58,6 +58,12 @@ try {
             throw "Driver executable missing at '$driverPath'. Build the Visual Studio solution in $($settings.flex_driver.configuration) | x86."
         }
 
+        # Fail before starting the native driver if the Python environment was moved.
+        & $python.Source -c "import sys; sys.path.insert(0, sys.argv[1]); from flex_endo_robo.kinematics import HAS_KDL; sys.exit(0 if HAS_KDL else 1)" (Join-Path $repoRoot 'src')
+        if ($LASTEXITCODE -ne 0) {
+            throw "KDL unavailable. Check PyKDL in crf and reinstall the local parser with python -m pip install --no-deps --no-build-isolation --force-reinstall '$repoRoot/dependencies/kdl_parser'."
+        }
+
         $driverOptions = @{
             FilePath = $driverPath
             WorkingDirectory = $buildFolder

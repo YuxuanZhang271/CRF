@@ -1,0 +1,33 @@
+sn_calibration_eye_to_hand_capture:
+  ros__parameters:
+    calibration_mode: eye_to_hand # 相机固定，棋盘格刚性固定在末端；不得与眼在手上数据混用
+    service_namespace: /sn_calibration_eye_to_hand
+    output_root: calibration_data_eye_to_hand
+    color_topic: /camera/camera1/color/image_raw
+    camera_info_topic: /camera/camera1/color/camera_info
+    metadata_topic: /camera/camera1/color/metadata
+    camera_node: /camera/camera1
+    expected_serial: '254622071983'
+    optical_frame: camera1_color_optical_frame
+    camera_link_frame: camera1_link
+    robot_state_topic: /dynamic_joint_states
+    tf_prefix: ''
+    base_frame: base # UR 原生 Base；不能将 actual_TCP_pose 的父帧改名为 world/base_link
+    tcp_frame_label: ur_active_tcp
+    tcp_config_id: '' # 填本次实际激活的示教器 TCP 名称或版本
+    tcp_offset_m_rotvec_rad: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0] # tool0→活动 TCP：米及旋转向量弧度
+    tcp_definition_confirmed: false # 核对示教器实际 TCP 后再改 true
+    board_mount_confirmed: false # 确认板与活动 TCP 刚性连接、相机固定后改 true
+    board_id: board_01
+    board_rows: 9 # 方格行数；按实际板填写，不是内角点数
+    board_cols: 12 # 方格列数；按实际板填写
+    square_size_m: 0.0 # 必填实测方格边长；零值拒绝采集
+    show_preview: false
+    settle_sec: 0.7
+    verify_after_sec: 0.15
+    max_state_gap_sec: 0.1
+    max_joint_velocity_rad_s: 0.01
+    max_tcp_translation_m: 0.0005
+    max_tcp_rotation_rad: 0.002
+    max_message_age_sec: 0.5
+    request_timeout_sec: 20.0

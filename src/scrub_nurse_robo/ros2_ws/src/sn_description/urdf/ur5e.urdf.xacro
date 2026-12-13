@@ -1,0 +1,230 @@
+<?xml version="1.0" ?>
+
+<robot name="ur5e" xmlns:xacro="http://ros.org/wiki/xacro">
+
+  <!-- PASS ARGUMENTS: -->
+  <xacro:arg name="bringup" default="false"/>
+  <xacro:property name="bringup" value="$(arg bringup)"/>
+  <xacro:arg name="robot_ip" default="0.0.0.0"/>
+  <xacro:property name="robot_ip" value="$(arg robot_ip)"/>
+
+  <xacro:arg name="EE" default="false"/>
+  <xacro:property name="EE" value="$(arg EE)"/>
+  <xacro:arg name="EE_name" default="none"/>
+  <xacro:property name="EE_name" value="$(arg EE_name)"/>
+
+  <!-- UR5e Control ARGUMENTS -->
+  <xacro:arg name="script_filename" default="none"/>
+  <xacro:property name="script_filename" value="$(arg script_filename)"/>
+  <xacro:arg name="input_recipe_filename" default="none"/>
+  <xacro:property name="input_recipe_filename" value="$(arg input_recipe_filename)"/>
+  <xacro:arg name="output_recipe_filename" default="none"/>
+  <xacro:property name="output_recipe_filename" value="$(arg output_recipe_filename)"/>
+
+  <!-- Include XACRO-MACRO file of the UR5e: -->
+  <xacro:include filename="$(find sn_description)/urdf/ur5e_macro.urdf.xacro"/>	
+  <xacro:ur5e 
+    bringup="${bringup}"
+    robot_ip="${robot_ip}"
+    EE="${EE}"
+    EE_name="${EE_name}"
+
+    script_filename="${script_filename}"
+    input_recipe_filename="${input_recipe_filename}"
+    output_recipe_filename="${output_recipe_filename}"
+  />
+
+  <!-- Load ROS 2 Gazebo Plugin -->
+  <xacro:unless value="${bringup}">
+    
+    <gazebo>
+      <plugin filename="libgazebo_ros2_control.so" name="gazebo_ros2_control">
+        <robot_sim_type>gazebo_ros2_control/GazeboSystem</robot_sim_type>
+
+        <!-- UR5e Controller -->
+        <parameters>$(find sn_description)/config/controller_gazebo.yaml</parameters>
+
+      </plugin>
+    </gazebo>
+
+  </xacro:unless>
+
+  <!-- World: LINK -->
+  <link name="world"/>
+  
+  <!-- Robot Stand: LINK -->
+  <link name='robot_stand'>
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="100"/>
+      <inertia ixx="0.01"  ixy="0"  ixz="0" iyy="0.01" iyz="0" izz="0.01" />
+    </inertial>
+    <collision name='collision'>
+      <origin xyz="0 0 0" rpy=" 0 0 0"/> 
+      <geometry>
+        <box size = "0.65 0.60 0.90"/>
+      </geometry>
+    </collision>
+    <visual name='chassis_visual'>
+      <origin xyz="0 0 0" rpy=" 0 0 0"/>
+      <geometry>
+        <box size = "0.65 0.60 0.90"/>
+      </geometry>
+      <material name="white">
+        <color rgba="1.0 1.0 1.0 1.0"/>
+      </material>
+    </visual>
+  </link>
+
+  <!-- Robot Stand: FIXED JOINT -->
+  <joint name="world_joint" type="fixed">
+    <parent link= "world" />
+    <child link = "robot_stand" />
+    <origin xyz="0.0 0.0 0.45" rpy="0.0 0.0 0.0" />
+  </joint>
+
+  <!-- Robot Stand: Robot+Stand JOINT -->
+  <joint name="stand_joint" type="fixed">
+    <parent link= "robot_stand" />
+    <child link = "base_link" />
+    <origin xyz="0.0 0.0 0.455" rpy="0.0 0.0 0.0" /> 
+  </joint>
+
+
+  <link name="gripper_base_link">
+    <visual>
+      <origin xyz="0 0 0" rpy=" 0 0 0"/> 
+      <geometry>
+        <mesh filename="file://$(find sn_description)/meshes/collision/magaidedgripper.STL" scale="0.001 0.001 0.001"/>
+      </geometry>
+      <material name="white">
+        <color rgba="1.0 1.0 1.0 1.0"/>
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy=" 0 0 0"/> 
+      <geometry>
+        <mesh filename="file://$(find sn_description)/meshes/collision/magaidedgripper.STL" scale="0.001 0.001 0.001"/>
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="1"/>
+      <inertia ixx="0.01"  ixy="0"  ixz="0" iyy="0.01" iyz="0" izz="0.01" />
+    </inertial>
+  </link>
+
+  <joint name="ee_joint" type="fixed">
+    <parent link= "tool0" />
+    <child link = "gripper_base_link" />
+    <origin xyz="0 0 0" rpy="0.0 0.0 ${pi}" />
+  </joint>
+
+  <link name='tcp'/>
+  <joint name="tcp_joint" type="fixed">
+    <parent link="gripper_base_link"/>
+    <child link="tcp"/>
+    <origin xyz="0 0 0.162" rpy="0 0 ${pi/2.0}"/>
+  </joint>
+
+
+
+
+
+  <!-- 
+  <link name="gripper_base_link">
+    <visual>
+      <origin xyz="0 0 0" rpy=" 0 0 0"/> 
+      <geometry>
+        <mesh filename="file://$(find sn_description)/meshes/collision/assem.STL" scale="0.001 0.001 0.001"/>
+      </geometry>
+      <material name="white">
+        <color rgba="1.0 1.0 1.0 1.0"/>
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy=" 0 0 0"/> 
+      <geometry>
+        <mesh filename="file://$(find sn_description)/meshes/collision/assem.STL" scale="0.001 0.001 0.001"/>
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="1"/>
+      <inertia ixx="0.01"  ixy="0"  ixz="0" iyy="0.01" iyz="0" izz="0.01" />
+    </inertial>
+  </link>
+
+  <joint name="ee_joint" type="fixed">
+    <parent link= "tool0" />
+    <child link = "gripper_base_link" />
+    <origin xyz="0 -0.126 0" rpy="0.0 0.0 0.0" /> 
+  </joint>
+  
+  <link name='tcp'/>
+  <joint name="tcp_joint" type="fixed">
+    <parent link="gripper_base_link"/>
+    <child link="tcp"/>
+    <origin xyz="0 0.126 0.115" rpy="0 0 ${pi}"/>
+  </joint>
+
+  -->
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <!-- Cube end effector -->
+  <!--
+  <link name='cube_ee'>
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="1"/>
+      <inertia ixx="0.01"  ixy="0"  ixz="0" iyy="0.01" iyz="0" izz="0.01" />
+    </inertial>
+    <collision name='collision'>
+      <origin xyz="0 0 0" rpy=" 0 0 0"/> 
+      <geometry>
+        <box size = "0.08 0.08 0.08"/>
+      </geometry>
+    </collision>
+    <visual name='chassis_visual'>
+      <origin xyz="0 0 0" rpy=" 0 0 0"/>
+      <geometry>
+        <box size = "0.08 0.08 0.08"/>
+      </geometry>
+      <material name="white">
+        <color rgba="1.0 1.0 1.0 1.0"/>
+      </material>
+    </visual>
+  </link>
+  -->
+  
+
+  <!-- Cube end effector JOINT -->
+  <!--
+  <joint name="cube_ee_joint" type="fixed">
+    <parent link= "tool0" />
+    <child link = "cube_ee" />
+    <origin xyz="0.0 0.0 0.04" rpy="0.0 0.0 0.0" /> 
+  </joint>
+
+  <link name='tcp'/>
+  <joint name="tcp_joint" type="fixed">
+    <parent link="cube_ee"/>
+    <child link="tcp"/>
+    <origin xyz="0 0 0.04" rpy="0 0 ${pi}"/>
+  </joint>
+  -->
+  
+</robot>

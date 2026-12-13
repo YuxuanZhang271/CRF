@@ -1,0 +1,11 @@
+# 眼在手外专用视点模板，角度单位弧度。
+# 从现场已确认可见且路径合适的实际关节位置填写，不套用旧的眼在手上姿态。
+# 空列表将使 auto_start 拒绝运行，不会移动机器人。
+joint_names:
+  - shoulder_pan_joint
+  - shoulder_lift_joint
+  - elbow_joint
+  - wrist_1_joint
+  - wrist_2_joint
+  - wrist_3_joint
+viewpoints: []

@@ -25,7 +25,7 @@
     </div>
     <div class="actions stop-actions">
       <button id="interrupt" class="interrupt" onclick="interruptMotion()" title="Cancel motion and keep the session open · I" aria-keyshortcuts="i">INTERRUPT</button>
-      <button id="stop" class="estop" onclick="stopSession()" title="Stop motion and shut down the app">STOP</button>
+      <button id="stop" class="estop" onclick="stopSession()" title="Request both stops and shut down the local app">STOP</button>
     </div>
     <p id="procedure-status" class="status" role="status"></p>
     <p class="shortcut-tips" aria-label="Procedure keyboard shortcuts">
@@ -192,6 +192,7 @@
               <button type="button" data-performance-metric="cpu" aria-pressed="true">CPU<strong id="performance-cpu">—</strong></button>
               <button type="button" data-performance-metric="ram" aria-pressed="false">RAM<strong id="performance-ram">—</strong></button>
               <button type="button" data-performance-metric="gpu" aria-pressed="false">GPU<strong id="performance-gpu">—</strong></button>
+              <button type="button" data-performance-metric="mqtt" aria-pressed="false">MQTT latency<strong id="performance-mqtt">—</strong></button>
             </div>
             <div class="performance-plot">
               <div class="performance-axis"><span>100%</span><span>0%</span></div>
@@ -226,16 +227,23 @@
       <button id="zoom-out" type="button" title="Hold to zoom out · −" aria-keyshortcuts="-" disabled>ZOOM OUT</button>
     </div>
   </div>
-  <dl class="status-bar" aria-label="System status">
-    <div class="status-chip" id="arm-status"><dt>ARM</dt><dd>Disconnected</dd></div>
-    <div class="status-chip" id="flex-connection"><dt>FLEX</dt><dd>Disconnected</dd></div>
-    <div class="status-chip" id="motion-status"><dt>MOTION</dt><dd>Unavailable</dd></div>
-    <div class="status-chip" id="task-status" role="status"><dt>TASK</dt><dd>Unavailable</dd></div>
-    <div class="status-chip" id="llm-status" role="status"><dt>LLM</dt><dd>Loading</dd></div>
-  </dl>
   <p class="shortcut-tips" aria-label="Camera keyboard shortcuts">
     <span>Hold <kbd>=</kbd> to zoom in · <kbd>-</kbd> to zoom out</span>
   </p>
+  <div class="status-bar system-groups" aria-label="System status" role="group">
+    <section><h3>FlexEndoRobo</h3><dl>
+      <div class="status-chip" id="flex-connection"><dt>Flex</dt><dd>—</dd></div>
+      <div class="status-chip" id="arm-status"><dt>Arm</dt><dd>—</dd></div>
+      <div class="status-chip" id="motion-status"><dt>Motion</dt><dd>—</dd></div>
+    </dl></section>
+    <section><h3>ScrubNurseRobo</h3><dl>
+      <div class="status-chip" id="scrub-arm"><dt>Arm</dt><dd>—</dd></div>
+      <div class="status-chip" id="scrub-motion"><dt>Motion</dt><dd>—</dd></div>
+    </dl></section>
+    <dl><div class="status-chip" id="llm-status"><dt>LLM</dt><dd>—</dd></div></dl>
+    <dl><div class="status-chip" id="scope-status"><dt>SCOPE</dt><dd>—</dd></div></dl>
+    <dl><div class="status-chip" id="comm-status"><dt>COMM</dt><dd>—</dd></div></dl>
+  </div>
 </section>
   </div>
 </section>
@@ -258,12 +266,26 @@
     <section class="card" aria-labelledby="tasks-heading">
       <div class="task-heading">
         <h3 id="tasks-heading">Tasks</h3>
-        <p class="task-help">Select a task to execute. Spray water/air runs for 3 seconds. INTERRUPT stops.</p>
+        <dl class="task-state"><div class="status-chip" id="task-status" role="status"><dt>FlexEndo</dt><dd>—</dd></div></dl>
       </div>
       <div class="task-options" id="task-options" role="group" aria-label="Tasks"></div>
       <p class="shortcut-tips" aria-label="Task keyboard shortcut">
-        <span><kbd>I</kbd> interrupt the current task</span>
+        <span><kbd>I</kbd> request both stops · Water/air 3 s</span>
       </p>
+      <div class="scrub-heading">
+        <h4>Scrub Nurse</h4>
+        <select id="scrub-tool" aria-label="Instrument for Grab or Give" disabled>
+          <option value="">Select instrument</option>
+        </select>
+      </div>
+      <div class="task-options" id="scrub-options" role="group" aria-label="Scrub Nurse tasks">
+        <button type="button" data-scrub="1" disabled>1 · Reset</button>
+        <button type="button" data-scrub="17" disabled>17 · Grab</button>
+        <button type="button" data-scrub="18" disabled>18 · Give</button>
+      </div>
+      <p class="status" id="scrub-result" role="status">Waiting for gateway</p>
+      <p class="status" id="scrub-stop" role="alert" hidden></p>
+      <p class="task-help">Give grabs, then delivers. INTERRUPT requests both stops. The original Scrub Nurse controller does not support remote STOP.</p>
     </section>
     <section class="card" aria-labelledby="yolo-heading">
       <div class="task-heading">

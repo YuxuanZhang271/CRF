@@ -1,0 +1,31 @@
+sn_calibration_capture:
+  ros__parameters:
+    calibration_mode: eye_in_hand # 相机随末端运动，棋盘格固定；眼在手外使用独立包配置
+    output_root: calibration_data # 相对路径基于启动终端工作目录；每次启动新建独立会话
+    color_topic: /camera/camera1/color/image_raw # 使用原始彩色帧，不使用预览或去畸变图
+    camera_info_topic: /camera/camera1/color/camera_info # 出厂相机模型，仅保存对照
+    metadata_topic: /camera/camera1/color/metadata # 保存 SDK 帧号、原始时间等（驱动提供时）
+    camera_node: /camera/camera1 # 查询设备信息和冻结流参数
+    expected_serial: '254622071983' # 当前工程 camera1 的设备序列号
+    optical_frame: camera1_color_optical_frame # 输出手眼结果对应此光学坐标系
+    camera_link_frame: camera1_link # 内部 TF 用于把标定结果换算成现有挂载 TF
+    robot_state_topic: /dynamic_joint_states # 复用 UR 驱动实际 TCP 与关节速度接口
+    tf_prefix: '' # UR 驱动的关节和状态接口前缀
+    base_frame: base # UR 原生 Base，不是 world 或 base_link
+    tcp_frame_label: tool0 # 控制器当前 TCP 的逻辑名称，不假定等于 ROS 的 tcp
+    tcp_config_id: 'tool0_zero' # 填写本次示教器 TCP 配置名称或唯一版本标识
+    tcp_offset_m_rotvec_rad: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0] # 从示教器抄录 tool0→当前 TCP；后三项是旋转向量
+    tcp_definition_confirmed: true # 核对上述 TCP 定义后设 true，才允许手眼/验证采集
+    board_id: board_01 # 本次标定板标识
+    board_rows: 9 # 示例：方格行数，必须改为实物值（不是内角点数）
+    board_cols: 12 # 示例：方格列数；内角点为 (rows-1)×(cols-1)
+    square_size_m: 0.05 # 必填：实测方格边长，单位米；0 会拒绝采集
+    show_preview: false # true 打开轻量预览，i/c/h/v 分别请求四类采集
+    settle_sec: 0.7 # 图像曝光前需要连续停稳的时间
+    verify_after_sec: 0.15 # 曝光后额外保存并检查真实反馈
+    max_state_gap_sec: 0.1 # 停稳检查窗口内最大反馈间隔
+    max_joint_velocity_rad_s: 0.01 # 六轴实际速度的停稳阈值
+    max_tcp_translation_m: 0.0005 # 停稳窗口中 TCP 最大平移漂移
+    max_tcp_rotation_rad: 0.002 # 停稳窗口中 TCP 最大旋转漂移
+    max_message_age_sec: 0.5 # 图像、实际反馈的最大允许年龄
+    request_timeout_sec: 20.0 # 一次采集请求的等待期限，不控制机器人运动

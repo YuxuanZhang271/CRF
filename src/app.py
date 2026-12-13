@@ -23,6 +23,8 @@ from flex_endo_robo.flex_endo.flex_control import MAX_FLEX_BEND_DEG, MIN_FLEX_BE
 from flex_endo_robo.flex_endo.flex_ipc import MIN_SPEED_DEG_S, SPEED_PRESETS_DEG_S, FlexClient
 from flex_endo_robo.ur5_rtde_server import TCP_HOST, open_relay, serve_relay
 from scope.camera import CameraFeed
+from utilities.mqtt_broker.client import ScrubNurse
+from utilities.mqtt_broker.session import TOOLS
 from utilities.runtime.events import record_event
 from utilities.runtime.status import COMMAND_NAMES, Recorder, Status, app_state
 from utilities.runtime.keyboard_listener import KeyboardListener
@@ -108,11 +110,12 @@ class _Handler(BaseHTTPRequestHandler):
                 state = app_state(self.server)
             except TimeoutError as error:
                 return self._json({'error': str(error)}, 503)
-            self._json(state)
+            self._json({**state, 'scrub_nurse': self.server.scrub.snapshot()})
         elif url.path == '/api/performance':
             monitor = getattr(self.server, 'performance', None)
-            self._json(monitor.snapshot() if monitor else {
-                'status': 'unavailable', 'sampled_at': None, 'error': 'Performance monitor unavailable.'})
+            sample = monitor.snapshot() if monitor else {
+                'status': 'unavailable', 'sampled_at': None, 'error': 'Performance monitor unavailable.'}
+            self._json({**sample, 'mqtt_latency': self.server.scrub.latency()})
         elif url.path == '/api/recording':
             self._json(self.server.recorder.status())
         elif url.path in ('/api/llm', '/api/diagnostics'):
@@ -133,8 +136,8 @@ class _Handler(BaseHTTPRequestHandler):
         elif url.path == '/api/config':
             camera = self.server.camera.status()
             self._json({
-                'tasks': [{'id': i, 'label': name}
-                          for i, name in enumerate(TASK_NAMES) if 1 <= i <= 15],
+                'tasks': [{'id': i, 'label': TASK_NAMES[i]} for i in (12, *range(1, 12), 13, 14, 15)],
+                'scrub_tools': TOOLS,
                 'categories': camera.get('categories', []) if camera.get('scope_enabled', True) else [],
             })
         elif url.path == '/api/camera/state':
@@ -183,6 +186,13 @@ class _Handler(BaseHTTPRequestHandler):
         origin = self.headers.get('Origin')
         if origin is not None and origin != f"http://{self.headers.get('Host')}":
             return self._json({'error': 'Request must come from the control panel'}, 403)
+
+        if self.path == '/api/scrub-nurse/task':
+            if set(body) != {'index', 'target', 'revision'}:
+                return self._json({'error': 'Expected index, target and revision.'}, 400)
+            response, code = self.server.coordinator.select_scrub(
+                body['index'], body['target'], body['revision'])
+            return self._json(response, code)
 
         if self.path == '/api/llm/listen':
             service = getattr(self.server, 'llm', None)
@@ -563,6 +573,9 @@ def _run_app():
             srv = resources.enter_context(ThreadingHTTPServer((args.host_web, args.port_web), _Handler))
             srv.diagnostics = DiagnosticLog().start()
             resources.callback(srv.diagnostics.close)
+            srv.scrub = ScrubNurse(args.mqtt_broker_host, args.mqtt_broker_port,
+                                   args.mqtt_heartbeat_interval_s).start()
+            resources.callback(srv.scrub.close)
             srv.performance = PerformanceMonitor().start()
             resources.callback(srv.performance.close)
             srv.stopping = False

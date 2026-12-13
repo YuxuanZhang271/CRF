@@ -1,0 +1,15 @@
+sn_calibration_capture:
+  ros__parameters:
+    viewpoints_file: '' # 启动文件默认指向 image_capture/config/viewpoints.yaml；可改为自己的标定视点文件
+    capture_group: handeye # 没有单独 group 的视点使用此用途；可在两轮之间用 ros2 param set 修改
+    trajectory_action: /scaled_joint_trajectory_controller/follow_joint_trajectory # 与 image_capture 相同的运动接口
+    controller_state_topic: /scaled_joint_trajectory_controller/controller_state # 读取参考位置，防止继承异常零指令
+    controller_node: /scaled_joint_trajectory_controller # 查询样条插值与起点配置
+    auto_joint_velocity_rad_s: 0.15 # 自动采集的关节速度预算；实际按 80% 规划，不是 TCP 线速度
+    auto_joint_acceleration_rad_s2: 0.3 # 关节加速度预算；实际按 80% 规划
+    auto_target_tolerance_rad: 0.02 # 请求拍照前的实际关节到位容差
+    auto_input_timeout_sec: 15.0 # 开始时等待相机、机器人和控制器配置的期限
+    auto_motion_timeout_sec: 300.0 # 单个视点动作的墙钟期限，包含 UR 低速缩放的影响
+    auto_settle_timeout_sec: 30.0 # 动作成功后等待实际到位/停稳的期限
+    auto_goal_response_timeout_sec: 3.0 # 轨迹目标接受响应期限
+    auto_cancel_timeout_sec: 5.0 # 停止后等待动作终态和实际停稳的期限

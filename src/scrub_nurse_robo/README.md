@@ -1,7 +1,7 @@
-# Scrub-Nurse integration
+# Scrub Nurse source snapshot
 
-This directory is a scaffold; the scrub-nurse robot controller, communication agent, and recording adapter are not implemented yet.
+[ros2_ws/src](ros2_ws/src/) contains the original Ubuntu ROS 2 package sources from the supplied workspace at revision `326c2d7411f2f398a33a4fa9ab102518c72f3d3b`. The source copy is preserved as supplied. The upstream [gateway guide](ros2_ws/src/sn_mqtt/README.md) describes that independent system.
 
-The planned MQTT identity is `scrub-nurse`. Its shared broker and recording defaults are in `config/scrub-nurse.example.json`; add PC-specific values in the ignored `config/scrub-nurse.local.json` when the runtime is added. Do not copy flex-endo hardware settings into this profile.
+The Windows app does not import, install, build or test this tree. Its [MQTT broker and client](../utilities/mqtt_broker/README.md) live under utilities. The Windows [protocol and task plan](../../PLAN.md#4-webui-任务与-mqtt-v1) defines the local integration, including the STOP request unsupported by the original controller.
 
-The target communication and dual-PC recording design is in [`../../communication_protocol.md`](../../communication_protocol.md). The intended architecture is to keep high-rate robot data recorded on the scrub-nurse PC and exchange commands, task transitions, health summaries, and timing events over the network.
+Git excludes generated caches, simulator state, vendor binaries and WheelTec files containing local application IDs. A Git checkout alone does not include every site-specific file in the supplied workspace.

@@ -19,12 +19,103 @@ let freedriveOwned = false;
 let freedriveWanted = false;
 const freedriveLease = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
+// Dashboard indices follow TASKS.md. The local executor still owns IDs 0–16.
+function dashboardIndex(id) {
+  if (id === 12) return 1;
+  return id > 0 && id < 12 ? id + 1 : id;
+}
+
+const scrubTool = document.getElementById('scrub-tool');
+const scrubButtons = document.querySelectorAll('[data-scrub]');
+let scrubState = null;
+let scrubPending = false;
+let submittedRevision = null;
+
+function lockScrub() {
+  const blocked = manualControlsLocked() || freedriveBusy || freedrivePending || scrubPending ||
+    scrubState?.connection !== 'Online' || scrubState.busy || submittedRevision === scrubState.revision;
+  scrubTool.disabled = blocked;
+  for (const button of scrubButtons) {
+    button.disabled = blocked || (button.dataset.scrub !== '1' && !scrubTool.value);
+    const active = scrubState?.task_busy && Number(button.dataset.scrub) === scrubState.task?.index;
+    button.setAttribute('aria-pressed', String(Boolean(active)));
+  }
+}
+
+function renderScrub(state) {
+  scrubState = state;
+  const online = state?.connection === 'Online';
+  const task = state?.task;
+  const warning = state?.connection === 'Error' || state?.connection === 'Offline';
+  const detail = state?.reason || (online ? `Gateway heartbeat ${state.heartbeat_age_s}s ago` : 'Waiting for Scrub Nurse');
+  setStatusChip('comm-status', state?.connection || 'Unavailable', online ? 'ok' : warning ? 'error' : 'warning');
+  document.getElementById('comm-status').title = detail;
+  setStatusChip('scrub-arm', online && task?.code === 'NOT_READY' ? 'Not ready' : 'Unknown');
+  const motion = online && state.task_busy ? task?.state : null;
+  setStatusChip('scrub-motion', motion || '—', motion === 'UNKNOWN' ? 'warning' : motion ? 'active' : '');
+  const stop = state?.stop;
+  const stopLine = document.getElementById('scrub-stop');
+  stopLine.hidden = !stop;
+  if (stop) {
+    const pending = ['QUEUED', 'PENDING', 'ACCEPTED', 'RUNNING'].includes(stop.state);
+    stopLine.dataset.level = pending ? 'warning' : stop.state === 'SUCCEEDED' ? 'success' : 'error';
+    stopLine.textContent = stop.state === 'SUCCEEDED' ? 'Remote STOP acknowledged by controller.' :
+      ['Remote STOP unconfirmed', stop.state, stop.message].filter(Boolean).join(' · ');
+  }
+  const result = document.getElementById('scrub-result');
+  result.dataset.level = '';
+  if (!task) {
+    result.textContent = online ? 'Gateway online · Arm feedback unavailable' : detail;
+  } else {
+    const step = task.index !== 18 ? '' : task.step === 1 ? 'Grab 1/2' : 'Deliver 2/2';
+    const outcome = {RELEASED:'Released', ARRIVED_HOLDING:'Still holding',
+      ARRIVED_NO_RELEASE:'Test arrival, no release'}[task.outcome];
+    const held = task.step === 2 && ['FAILED','REJECTED','UNKNOWN','CANCELED'].includes(task.state);
+    result.textContent = [task.index, task.target, step, task.state, outcome,
+      task.code !== 'OK' && task.code, task.message, held && 'Check held instrument',
+      !online && detail].filter(Boolean).join(' · ');
+    result.dataset.level = state.task_busy ? 'warning' : task.state === 'SUCCEEDED' ? 'success' : 'error';
+  }
+  lockScrub();
+}
+
+async function submitScrub(button) {
+  lockScrub();
+  if (button.disabled) return;
+  const index = Number(button.dataset.scrub);
+  const revision = scrubState.revision;
+  const target = index === 1 ? null : scrubTool.value;
+  scrubPending = true;
+  submittedRevision = revision;
+  lockScrub();
+  try {
+    const response = await fetch('/api/scrub-nurse/task', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({index, target, revision}), signal:AbortSignal.timeout(4000)
+    });
+    const result = await response.json();
+    if (!response.ok || !result.ok) {
+      submittedRevision = null;
+      writeOutput('Scrub Nurse', result.error || 'Request rejected', 'error', false);
+    }
+  } catch {
+    writeOutput('Scrub Nurse', 'Request unconfirmed. Check remote state before retrying.', 'error', false);
+  } finally {
+    scrubPending = false;
+    lockScrub();
+  }
+}
+
+scrubTool.addEventListener('change', lockScrub);
+for (const button of scrubButtons) button.addEventListener('click', () => submitScrub(button));
+
 function manualControlsLocked() {
   return !stateFeedReady || taskPending || currentTask?.id !== 0 || Boolean(currentTask?.error) ||
     remoteBusy || interrupting || stopping || sessionStopped;
 }
 
 function applyTaskLock() {
+  lockScrub();
   const locked = manualControlsLocked();
   if (locked || freedriveBusy || freedrivePending) {
     document.querySelectorAll('.robot-panel button, .robot-panel input, .robot-panel select').forEach(control => {
@@ -53,18 +144,18 @@ function renderTask(task) {
   }
   if (task.id !== 0 && currentTask?.id !== task.id) releaseKeys();
   currentTask = task;
-  const {phase, label, tone, title} = taskStatus(task);
+  const {label, tone, title} = taskStatus({...task, id:dashboardIndex(task.id)});
   setStatusChip('task-status', label, tone);
   taskButtons.forEach((button, id) => {
     const active = id === task.id;
     button.setAttribute('aria-pressed', String(active));
-    button.title = `Execute task ${id}: ${button.dataset.label}`;
+    button.title = `Execute FlexEndo task ${dashboardIndex(id)}: ${button.dataset.label}`;
   });
   const level = task.error ? 'error' : task.phase === 'limited' ? 'warning' : 'info';
   const detail = task.error ? `${task.error} Use INTERRUPT to retry stopping.` :
     task.message || (task.id ? 'Running; manual controls locked.' : 'Manual controls available when devices are ready.');
   document.getElementById('task-status').title = title;
-  reportStatus('task-state', 'TASK', `${task.id} · ${task.name} · ${detail}`, level, false);
+  reportStatus('task-state', 'TASK', `${dashboardIndex(task.id)} · ${task.name} · ${detail}`, level, false);
 }
 
 async function selectTask(id) {
@@ -105,7 +196,7 @@ function renderTaskButtons(tasks) {
     button.type = 'button';
     button.dataset.label = label;
     button.setAttribute('aria-pressed', 'false');
-    button.textContent = `${id} · ${label}`;
+    button.textContent = `${dashboardIndex(id)} · ${label}`;
     button.disabled = true;
     button.addEventListener('click', () => selectTask(id));
     taskButtons.set(id, button);
@@ -367,7 +458,7 @@ async function stopSession() {
     recordButton.textContent = 'RECORD';
     document.getElementById('recording-status').textContent = 'Session ended; recording is closing.';
     setStatusChip('motion-status', 'Stopped', 'ok');
-    writeOutput('APP', 'Control session stopped.', 'success');
+    writeOutput('APP', 'Local session stopped. Verify Scrub Nurse separately.', 'warning');
   } else {
     stopping = false;
     document.getElementById('stop').disabled = false;
@@ -385,7 +476,7 @@ async function interruptMotion() {
   writeOutput('APP', 'Waiting for motion to stop.');
   if (await post('/api/cmd/interrupt') && !stopping) {
     writeOutput('APP', remoteBusy ? 'Interrupt requested; waiting for motion to stop.' :
-      'Motion interrupted. Control session remains open.', remoteBusy ? 'warning' : 'success');
+      'Local motion interrupted. Check Scrub Nurse STOP acknowledgement.', 'warning');
   }
   interrupting = false;
   applyTaskLock();
@@ -627,6 +718,7 @@ function setStatusChip(id, label, tone = '') {
 }
 
 function renderStatusBar(s) {
+  renderScrub(s.scrub_nurse);
   const chips = systemStatus(s, {sessionStopped, stopping, interrupting, currentTask});
   for (const [id, chip] of Object.entries(chips)) setStatusChip(id, chip.label, chip.tone);
 }
@@ -1036,6 +1128,9 @@ function renderPerception(camera) {
     interrupting || stopping || sessionStopped);
   perceptionMode = camera.mode || 'test';
   const scopeEnabled = scopeVisionEnabled = camera.scope_enabled !== false;
+  const vision = !scopeEnabled ? 'Disabled' : camera.error || camera.detection_error ? 'Error' :
+    ({ready:'Ready', loading:'Loading', error:'Error'})[camera.vision_status] || 'Unavailable';
+  setStatusChip('scope-status', vision, vision === 'Error' ? 'error' : vision === 'Ready' ? 'ok' : '');
   const full = perceptionMode === 'full';
   const flowEnabled = camera.flow_enabled !== false;
   document.getElementById('category-options').dataset.mode = perceptionMode;
@@ -1123,6 +1218,7 @@ async function pollCamera() {
     const camera = await response.json();
     if (!categoryPending) renderCamera(camera);
   } catch (error) {
+    setStatusChip('scope-status', 'Unavailable', 'warning');
     if (!stopping) reportStatus('camera-state', 'CAMERA', error.message, 'error');
   }
   setTimeout(pollCamera, 400);
@@ -1177,6 +1273,9 @@ async function init() {
   pollDiagnostics();
   pollRecording();
   const cfg = await (await fetch('/api/config')).json();
+  for (const name of cfg.scrub_tools || []) {
+    scrubTool.add(new Option(name.replaceAll('_', ' '), name));
+  }
   renderTaskButtons(cfg.tasks);
   renderCategoryButtons(cfg.categories);
   pollState();

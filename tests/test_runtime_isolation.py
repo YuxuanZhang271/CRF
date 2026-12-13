@@ -170,7 +170,7 @@ class Shutdown(unittest.TestCase):
                 mocks = {name: stack.enter_context(patch.object(app, name)) for name in (
                     'ThreadingHTTPServer', 'RecordingArchive', 'DiagnosticLog', 'PerformanceMonitor',
                     'CameraFeed', 'ControlNode', 'KeyboardListener', 'Status', 'Recorder',
-                    'LLMService', 'open_relay', 'FlexClient')}
+                    'LLMService', 'open_relay', 'FlexClient', 'ScrubNurse')}
                 stack.enter_context(patch.object(sys, 'argv', ['app.py', '--no-flex-endo', '--no-scope']))
                 stack.enter_context(patch.object(app.log, 'exception'))
                 s = mocks['ThreadingHTTPServer'].return_value.__enter__.return_value
@@ -196,6 +196,7 @@ class Shutdown(unittest.TestCase):
                 mocks['LLMService'].return_value.close.side_effect = join_voice
                 self.assertEqual(app._run_app(), rc)
                 self.assertEqual(calls, ['node', 'voice'])
+                mocks['ScrubNurse'].return_value.start.return_value.close.assert_called_once()
                 self.assertEqual(node.cmd_interrupt.call_count, 2)
                 mocks['open_relay'].assert_not_called()
                 mocks['FlexClient'].assert_not_called()

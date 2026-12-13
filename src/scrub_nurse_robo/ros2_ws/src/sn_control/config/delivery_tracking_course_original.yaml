@@ -1,0 +1,42 @@
+# visual_servo_course-main 课程原始参数对照备份；不替换 delivery_tracking.yaml。
+# 以 scripts/main_pbvs.py:36–41 实际运行参数为准，不混用 PBVS.py 类默认或独立自测参数。
+# 本文件结构与 delivery_tracking.yaml 相同；能直接映射的课程参数恢复为课程值。
+# 标注“项目适配”的参数在课程里没有直接对应值，沿用当前项目配置，以保持 ROS 配置可加载。
+# 课程 scripts/robot/ur5e.py:14–16 的 LSPB 辅助参数也记录在此；main_pbvs.py 主循环并未调用 LSPB。
+# 原主循环是 IK 后直接 env.step(action=target_q)，加载此配置不会改变当前 ROS 分段执行机制。
+#
+# 以下原始值仅作注释留存，当前 ROS 参数接口无法直接等价表达：
+#   PBVS 工作区下界 workspace_min: [0.01, -1.0, -1.0]，上界 workspace_max: [1.0, 1.0, 1.0]；绝对仿真坐标。
+#   期望相机到 ArUco 位姿: SE3(0.0, 0.0, 0.3) * SE3.Rz(0.0)，main_pbvs.py:81；不能直接当作 world 手部偏移。
+#   仿真 timestep: 0.01 秒，scene_ur5e_with_camera.xml:6；主循环没有固定墙钟频率，不能直接视为实机 100 Hz。
+#   仿真 max_steps: 5000，main_pbvs.py:47；这是迭代次数，不是递送超时秒数。
+#   PBVS 类默认值: kp=0.1、平移步长=0.05 米、旋转步长=0.1 弧度、位置阈值=0.001 米、旋转阈值=0.01 弧度。
+#   PBVS.py 独立自测 kp=0.05；本文件采用课程主程序的 kp=0.5。
+#
+/**: # 与当前递送配置相同的 ROS 节点匹配范围
+  ros__parameters: # 课程参数与保持原值的项目适配参数
+    release_after_delivery: true # 项目适配：课程没有夹爪自动释放逻辑，沿用当前开关
+    delivery_frame: world # 项目适配：当前 ROS 公共坐标系，课程使用仿真 base 坐标
+    delivery_tcp_frame: tcp # 项目适配：当前实机 URDF 的 TCP 帧，不替换为课程末端模型
+    delivery_offset: [0.0, 0.0, 0.2] # 项目适配：沿用当前 world 手部偏移，不能套用课程相机 ArUco 的 0.3 米距离
+    delivery_control_rate_hz: 50.0 # 项目适配：当前状态检查频率，课程没有这个 ROS 定时器参数
+    delivery_pbvs_kp: 0.5 # 课程原值：main_pbvs.py:37，每次迭代的比例系数
+    delivery_max_translation_step_m: 0.02 # 课程原值：main_pbvs.py:38，每步最大平移二厘米
+    delivery_max_rotation_step_rad: 0.08726646259971647 # 课程原值：main_pbvs.py:39，每步最大旋转五度，单位弧度
+    delivery_position_tolerance_m: 0.001 # 课程原值：main_pbvs.py:40，位置收敛阈值一毫米
+    delivery_rotation_tolerance_rad: 0.008726646259971648 # 课程原值：main_pbvs.py:41，旋转收敛阈值零点五度，单位弧度
+    delivery_workspace_enabled: true # 项目适配：保留当前工作区开关，课程直接裁剪绝对仿真边界
+    delivery_workspace_half_extent_m: [0.5, 0.5, 0.35] # 项目适配：沿用实际起点附近半宽，不冒充课程绝对上下界
+    delivery_joint_velocity_rad_s: 1.0 # 课程辅助函数原值：robot/ur5e.py:14，关节速度限值，单位弧度每秒
+    delivery_joint_acceleration_rad_s2: 2.5 # 课程辅助函数原值：robot/ur5e.py:15，关节加速度限值，单位弧度每二次方秒
+    delivery_trajectory_rate_hz: 50.0 # 课程辅助函数原值：robot/ur5e.py:16，LSPB 采样频率，不是主程序视觉更新频率
+    delivery_pose_timeout_sec: 1.5 # 项目适配：沿用当前测量和反馈时效，课程无此超时参数
+    delivery_start_hand_wait_sec: 5.0 # 项目适配：沿用启动等手期限，课程检测 ArUco 而非手部
+    delivery_hand_missing_frames: 5 # 项目适配：沿用连续无效检测的暂停阈值，课程无此计数
+    delivery_hand_lost_timeout_sec: 3.0 # 项目适配：沿用丢手恢复期限，课程无此超时参数
+    delivery_hand_stable_hold_sec: 3.0 # 项目适配：沿用接手稳定时长，课程无释放判定
+    delivery_hand_stable_radius_m: 0.02 # 项目适配：沿用手部稳定半径，单位米
+    delivery_release_min_samples: 3 # 项目适配：沿用释放前的独立有效样本数
+    delivery_stopped_velocity_rad_s: 0.02 # 项目适配：沿用实机停稳判断阈值，单位弧度每秒
+    delivery_cancel_timeout_sec: 15.0 # 项目适配：沿用当前取消确认及轨迹、IK 响应余量，课程没有对应参数
+    delivery_release_service_timeout_sec: 10.0 # 项目适配：沿用夹爪服务响应期限，课程没有此服务

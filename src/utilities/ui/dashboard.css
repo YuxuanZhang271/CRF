@@ -207,6 +207,22 @@ button.interrupt{background:var(--warning-fill);color:var(--on-warning)}button.i
 .status-chip[data-tone="warning"] dd{color:var(--gold)}
 .status-chip[data-tone="tracking"] dd{color:var(--hi)}
 .status-chip[data-tone="error"] dd{color:var(--bad)}
+
+.task-state,.scrub-heading h4,.system-groups dl{margin:0}
+.scrub-heading{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:12px 0 6px;font-size:12px}
+.scrub-heading select{flex:1;min-width:0;max-width:100%;font-size:11px;padding:5px}
+#scrub-result,#scrub-stop{font-size:11px;margin:6px 0;overflow-wrap:anywhere}
+#scrub-result[data-level="success"],#scrub-stop[data-level="success"]{color:var(--ok)}
+.system-groups{gap:4px;font-size:10px;text-align:center}
+.system-groups>section,.system-groups>dl{display:flex;flex-direction:column;justify-content:center;flex:1 0 auto;
+  min-width:0;max-width:100%;padding:4px 6px;background:var(--card);border:1px solid var(--edge);border-radius:6px}
+.system-groups section dl{display:flex;flex-wrap:wrap;justify-content:space-evenly;gap:2px 8px}
+.system-groups .status-chip{border:none;padding:0;gap:3px;justify-content:center;flex-wrap:wrap;font:500 10px/1.4 system-ui}
+.system-groups>dl .status-chip{flex-direction:column;gap:1px}
+.system-groups h3,.system-groups>dl dt{color:var(--fg);font:650 10px/1.4 system-ui;margin:0}
+.system-groups h3{margin-bottom:1px}
+.system-groups dd{overflow-wrap:anywhere}
+.system-groups .status-chip dd::before{height:5px;width:5px;margin-right:3px}
 .robot-panel>.panel-scroll>.console{display:grid;grid-template-rows:auto minmax(84px,1fr) auto;
   gap:6px;flex:1 0 220px;min-height:220px}
 .console-heading{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}

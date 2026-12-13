@@ -1,0 +1,6 @@
+* text=auto eol=lf
+*.STL -text
+*.urcap -text
+*.wav -text
+*.pdf -text
+*.doc -text

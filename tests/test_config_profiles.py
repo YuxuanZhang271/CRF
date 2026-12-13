@@ -56,12 +56,12 @@ class DeviceProfileTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Unsupported device profile'):
             load_device_profile('unknown-device')
 
-    def test_scrub_nurse_template_contains_shared_settings(self):
+    def test_scrub_nurse_profile_contains_shared_settings(self):
         profile, _ = load_device_profile('scrub-nurse')
 
         self.assertEqual(profile['device'], 'scrub-nurse')
         self.assertEqual(profile['mqtt']['broker_port'], 1883)
-        self.assertIn('runtime is integrated', profile['note'])
+        self.assertEqual(profile['mqtt']['heartbeat_interval_s'], 30)
 
     def test_invalid_motor_setting_is_rejected(self):
         with tempfile.TemporaryDirectory() as temporary:

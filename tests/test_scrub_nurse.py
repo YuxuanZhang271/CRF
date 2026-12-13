@@ -1,0 +1,395 @@
+"""Offline gateway compatibility, including an isolated Mosquitto smoke test."""
+
+import json
+from pathlib import Path
+import socket
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+from queue import Queue
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'src'))
+from utilities.mqtt_broker.client import ScrubNurse
+from utilities.mqtt_broker.broker import mosquitto_runtime
+from utilities.mqtt_broker.session import COMMAND, DEVICE, HEARTBEAT, QUERY, RESPONSE, RemoteTasks, parse_message
+
+
+def heartbeat(device, sequence):
+    return dict(Device=device, type='Heartbeat', timestamp=1, sequenceId=sequence, data={}, body={})
+
+
+def decode(payload, device, kind):
+    from uuid import UUID
+    request = json.loads(payload)
+    assert request['Device'] == device and request['type'] == kind
+    assert request['timestamp'] > 0 and request['data']['ttlMs'] == 5000
+    assert str(UUID(request['data']['requestId'])) == request['data']['requestId']
+    if kind == 'Query':
+        assert request['body'] == {}
+    return request
+
+
+def packet(request, kind, body):
+    return dict(Device=DEVICE, type=kind, timestamp=1, sequenceId=request['sequenceId'],
+                data=dict(requestId=request['data']['requestId']), body=body)
+
+
+def reply(request, state='SUCCEEDED', seq=2, **result):
+    return packet(request, 'Response', dict(action=request['body']['action'], eventSeq=seq,
+                                            state=state, code='OK', message='test', result=result))
+
+
+def grasp(request):
+    return reply(request, target='forceps', gripConfirmation='ACTUATOR_ACK')
+
+
+class RemoteTaskTests(unittest.TestCase):
+    def setUp(self):
+        self.now = 0
+        self.remote = RemoteTasks(clock=lambda: self.now)
+        self.remote.link('Waiting')
+        self.sent = []
+
+    def pulse(self, seq=0):
+        self.remote.receive(HEARTBEAT, heartbeat(DEVICE, seq))
+
+    def pump(self):
+        def publish(topic, msg):
+            kind = 'Command' if topic == COMMAND else 'Query'
+            self.sent.append(decode(json.dumps(msg).encode(), DEVICE, kind))
+        self.remote.pump(publish)
+
+    def submit(self, index=18, target='forceps'):
+        self.remote.reserve(index, target, self.remote.snapshot()['revision'])
+        self.pump()
+        return self.sent[-1]
+
+    def test_offline_and_invalid(self):
+        for data in [b'{', b'{"a":1,"a":2}', b'[]', b'x'*16385]:
+            self.assertIsNone(parse_message(data))
+        self.remote.receive(HEARTBEAT, heartbeat('other', 0))
+        with self.assertRaises(RuntimeError):
+            self.submit()
+        self.pulse()
+        for index, tool in [(0, None), (True, None), (1, 'clip'), (17, None), (18, 'invalid')]:
+            with self.assertRaises(ValueError):
+                self.submit(index, tool)
+        old = self.remote.snapshot()['revision']
+        request = self.submit(1, None)
+        self.assertEqual(request['body'], {'action': 'move_to_startup_pose', 'target': None})
+        self.remote.receive(RESPONSE, reply(request, preset='startup_pose'))
+        with self.assertRaises(RuntimeError):
+            self.remote.reserve(1, None, old)
+        self.now = 90
+        self.assertEqual(self.remote.snapshot()['connection'], 'Offline')
+
+    def test_give_once_and_latency(self):
+        for outcome in ('RELEASED', 'ARRIVED_HOLDING', 'ARRIVED_NO_RELEASE'):
+            self.pulse()
+            a = self.submit()
+            with self.assertRaises(RuntimeError):
+                self.submit()
+            self.now += .04
+            self.remote.receive(RESPONSE, reply(a, 'ACCEPTED', 1))
+            self.remote.receive(RESPONSE, reply(a, 'ACCEPTED', 1))
+            self.assertEqual(self.remote.latency(), [{'age_s': 0, 'ms': 40}])
+            self.remote.receive(RESPONSE, grasp(a))
+            self.pump()
+            b = self.sent[-1]
+            self.assertNotEqual(a['data']['requestId'], b['data']['requestId'])
+            self.assertEqual(b['body'], dict(action='deliver', target=None))
+            self.remote.receive(RESPONSE, grasp(a))
+            self.remote.receive(RESPONSE, reply(b, outcome=outcome))
+            self.pump()
+            self.assertEqual(self.remote.snapshot()['task']['outcome'], outcome)
+            self.assertFalse(self.remote.snapshot()['busy'])
+        self.assertEqual(len(self.sent), 6)
+        self.now += 61
+        self.assertFalse(self.remote.latency())
+
+    def test_no_followup_on_stop_timeout_disconnect_or_wrong_result(self):
+        for cause in ('interrupt', 'timeout', 'disconnect', 'wrong', 'grab', 'late_interrupt', 'failure'):
+            with self.subTest(cause=cause):
+                self.setUp()
+                self.pulse()
+                a = self.submit(17 if cause == 'grab' else 18)
+                if cause == 'interrupt':
+                    self.remote.interrupt()
+                if cause == 'timeout':
+                    self.now += 7
+                if cause == 'disconnect':
+                    self.remote.link('Waiting')
+                    self.pulse()
+                    self.pump()
+                    self.assertEqual(self.sent[-1]['type'], 'Query')
+                    self.assertEqual(a['data']['requestId'], self.sent[-1]['data']['requestId'])
+                result = grasp(a)
+                if cause == 'wrong':
+                    result['body']['result']['target'] = 'gauze'
+                if cause == 'failure':
+                    result = reply(a, 'FAILED')
+                self.remote.receive(RESPONSE, result)
+                if cause == 'late_interrupt':
+                    self.remote.interrupt()
+                self.pump()
+                self.assertEqual(sum(m['type'] == 'Command' for m in self.sent), 1)
+
+    def test_stop_has_priority_and_preserves_inflight_correlation(self):
+        self.pulse()
+        action = self.submit()
+        self.remote.request_stop()
+        self.pump()
+        stop = self.sent[-1]
+        self.assertEqual(stop['body'], dict(action='stop', target=None))
+        self.assertNotEqual(stop['sequenceId'], action['sequenceId'])
+        self.assertNotEqual(stop['data']['requestId'], action['data']['requestId'])
+        self.remote.receive(RESPONSE, reply(stop, 'ACCEPTED', 1))
+        self.assertEqual(self.remote.snapshot()['stop']['state'], 'ACCEPTED')
+        self.remote.receive(RESPONSE, reply(stop))
+        self.assertEqual(self.remote.snapshot()['stop']['state'], 'SUCCEEDED')
+        self.assertTrue(self.remote.snapshot()['busy'])
+        self.now = 7
+        self.pump()
+        self.assertEqual(self.sent[-1]['type'], 'Query')
+        self.assertEqual(self.sent[-1]['sequenceId'], action['sequenceId'])
+        self.remote.receive(RESPONSE, grasp(action))
+        self.pump()
+        self.assertEqual(len(self.sent), 3)
+        self.assertEqual(self.remote.snapshot()['task']['state'], 'CANCELED')
+
+    def test_stop_rejection_cannot_resume_give(self):
+        self.pulse()
+        action = self.submit()
+        self.remote.request_stop()
+        self.pump()
+        stop = self.sent[-1]
+        bad = reply(stop)
+        bad['body']['action'] = 'grasp'
+        self.remote.receive(RESPONSE, bad)
+        self.assertEqual(self.remote.snapshot()['stop']['state'], 'PENDING')
+        rejection = reply(stop, 'REJECTED', 1)
+        rejection['body']['code'] = 'BUSY'
+        self.remote.receive(RESPONSE, rejection)
+        self.remote.receive(RESPONSE, reply(stop))
+        self.remote.receive(RESPONSE, grasp(action))
+        self.pump()
+        self.assertEqual(self.remote.snapshot()['stop']['state'], 'REJECTED')
+        self.assertEqual(self.remote.snapshot()['stop']['message'], 'BUSY')
+        self.assertEqual(len(self.sent), 2)
+
+    def test_stop_not_replayed_after_offline_timeout_or_disconnect(self):
+        self.remote.request_stop()
+        self.assertEqual(self.remote.snapshot()['stop']['state'], 'OFFLINE')
+        self.pulse()
+        self.pump()
+        self.assertFalse(self.sent)
+        self.remote.request_stop()
+        self.pump()
+        self.now = 7
+        self.assertEqual(self.remote.snapshot()['stop']['state'], 'UNKNOWN')
+        self.remote.request_stop()
+        self.remote.link('Waiting')
+        self.pulse()
+        self.pump()
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.remote.snapshot()['stop']['state'], 'UNKNOWN')
+
+    def test_grab_is_one_command(self):
+        self.pulse()
+        request = self.submit(17, 'forceps')
+        self.assertEqual(request['body'], {'action': 'grasp', 'target': 'forceps'})
+        self.remote.receive(RESPONSE, grasp(request))
+        self.pump()
+        self.assertEqual(self.remote.snapshot()['task']['state'], 'SUCCEEDED')
+        self.assertEqual(self.sent, [request])
+
+    def test_reconnect_only_queries_and_withholds_delivery(self):
+        self.pulse()
+        request = self.submit()
+        self.remote.link('Reconnecting')
+        self.remote.link('Waiting')
+        self.pump()
+        self.assertEqual(len(self.sent), 1)
+        self.pulse()
+        self.pump()
+        self.assertEqual(self.sent[-1]['type'], 'Query')
+        self.assertEqual(self.sent[-1]['data']['requestId'], request['data']['requestId'])
+        self.remote.receive(RESPONSE, grasp(request))
+        self.pump()
+        self.assertEqual(self.remote.snapshot()['task']['state'], 'CANCELED')
+        self.assertEqual(len(self.sent), 2)
+
+    def test_handshake_invalidates_old_ui_and_unsent_request(self):
+        self.pulse()
+        token = self.remote.snapshot()['revision']
+        self.remote.reserve(18, 'forceps', token)
+        self.remote.link('Reconnecting')
+        self.remote.link('Waiting')
+        self.pulse()
+        self.pump()
+        self.assertFalse(self.sent)
+        with self.assertRaises(RuntimeError):
+            self.remote.reserve(18, 'forceps', token)
+
+    def test_failed_query_does_not_retry_or_count_as_first_reply(self):
+        self.pulse()
+        request = self.submit()
+        self.now = 7
+        self.pump()
+        error = packet(request, 'Error', {'code': 'NOT_FOUND', 'message': 'check device'})
+        self.remote.receive(RESPONSE, error)
+        self.assertEqual(self.remote.snapshot()['task']['state'], 'UNKNOWN')
+        self.assertTrue(self.remote.snapshot()['busy'])
+        self.assertFalse(self.remote.latency())
+        self.remote.receive(RESPONSE, grasp(request))
+        self.pump()
+        self.assertEqual([m['type'] for m in self.sent], ['Command', 'Query'])
+
+    def test_bad_and_unrelated_responses_are_ignored(self):
+        self.pulse()
+        request = self.submit()
+        for field, value in [('sequenceId', 7), ('data', {}), ('type', 'Data')]:
+            packet = grasp(request)
+            packet[field] = value
+            self.remote.receive(RESPONSE, packet)
+        for field, value in [('state', []), ('eventSeq', True), ('action', 'deliver'), ('result', None)]:
+            packet = grasp(request)
+            packet['body'][field] = value
+            self.remote.receive(RESPONSE, packet)
+        self.pump()
+        self.assertEqual(self.remote.snapshot()['task']['state'], 'PENDING')
+        self.assertEqual(len(self.sent), 1)
+
+
+class CoordinatorTests(unittest.TestCase):
+    def test_task_zero_checks_voice_gate_then_requests_both_stops(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from utilities.runtime.tasks import TaskCoordinator, TaskState
+        remote = RemoteTasks()
+        remote.link('Waiting')
+        remote.receive(HEARTBEAT, heartbeat(DEVICE, 0))
+        node = Mock(control_lock=threading.RLock(), flex=None, flex_stop_delivered=False)
+        node.cmd_interrupt.return_value = None
+        server = SimpleNamespace(tasks=TaskState(), scrub=remote, stopping=False, interrupting=False,
+                                 relay=None, node=node, executor=Mock(), recorder=Mock())
+        coordinator = TaskCoordinator(server)
+        self.assertEqual(coordinator.select(0, valid=lambda: False)[1], 409)
+        node.cmd_interrupt.assert_not_called()
+        self.assertIsNone(remote.snapshot()['stop'])
+        self.assertEqual(coordinator.select(0, valid=lambda: True)[1], 200)
+        node.cmd_interrupt.assert_called_once()
+        sent = []
+        remote.pump(lambda topic, msg: sent.append(msg['body']['action']))
+        self.assertEqual(sent, ['stop'])
+        self.assertEqual(remote.snapshot()['stop']['state'], 'PENDING')
+
+    def test_scrub_is_separate_and_never_changes_local_task_id(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from utilities.runtime.tasks import TaskCoordinator, TaskState
+        remote = RemoteTasks()
+        remote.link('Waiting')
+        remote.receive(HEARTBEAT, heartbeat(DEVICE, 0))
+        state = TaskState()
+        server = SimpleNamespace(tasks=state, scrub=remote, stopping=False, interrupting=False,
+                                 relay=Mock(), node=Mock(control_lock=threading.RLock()), executor=Mock())
+        coordinator = TaskCoordinator(server)
+        token = remote.snapshot()['revision']
+        server.relay.freedrive_busy.return_value = True
+        self.assertEqual(coordinator.select_scrub(1, None, token)[1], 409)
+        server.relay.freedrive_busy.return_value = False
+        self.assertEqual(coordinator.select_scrub(1, None, token)[1], 202)
+        self.assertEqual(coordinator.select_scrub(1, None, token)[1], 409)
+        self.assertEqual(state.snapshot()['id'], 0)
+        coordinator.begin_session_stop()
+        commands = []
+        remote.pump(lambda topic, msg: commands.append(msg['body']['action']))
+        self.assertEqual(commands, ['stop'])
+        self.assertEqual(remote.snapshot()['task']['state'], 'CANCELED')
+
+
+class BrokerTests(unittest.TestCase):
+    def test_occupied_port_does_not_attach_or_terminate_listener(self):
+        with tempfile.TemporaryDirectory() as folder, socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            listener.listen()
+            port = listener.getsockname()[1]
+            with patch('utilities.mqtt_broker.broker.mosquitto_runtime', return_value='unused'), \
+                    patch('utilities.mqtt_broker.broker.subprocess.Popen') as spawn:
+                remote = ScrubNurse('127.0.0.1', port, 30, state_dir=Path(folder)).start()
+                remote.worker.join(timeout=2)
+                remote.close()
+                self.assertEqual(remote.snapshot()['connection'], 'Error')
+                spawn.assert_not_called()
+            with socket.create_connection(listener.getsockname(), timeout=1):
+                self.assertTrue(listener.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN))
+
+    def test_loopback(self):
+        try:
+            mosquitto_runtime()
+        except RuntimeError as exc:
+            self.skipTest(str(exc))
+        import paho.mqtt.client as mqtt
+        with tempfile.TemporaryDirectory() as folder, patch.dict('os.environ', {'SN_MQTT_PASSWORD': 'local-test'}):
+            with socket.socket() as sock:
+                sock.bind(('127.0.0.1', 0))
+                port = sock.getsockname()[1]
+            remote = ScrubNurse('127.0.0.1', port, 30, state_dir=Path(folder)).start()
+            peer = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, protocol=mqtt.MQTTv5)
+            peer.username_pw_set(DEVICE, 'local-test')
+            messages = Queue()
+            subscribed = threading.Event()
+            peer.on_message = lambda c, u, m: messages.put(m)
+            peer.on_subscribe = lambda *args: subscribed.set()
+            def wait(predicate):
+                end = time.monotonic() + 6
+                while not predicate(remote.snapshot()):
+                    if time.monotonic() >= end:
+                        self.fail(str(remote.snapshot()))
+                    time.sleep(.02)
+            try:
+                wait(lambda s: s['connection'] == 'Waiting')
+                peer.connect('127.0.0.1', port)
+                peer.loop_start()
+                peer.subscribe([(COMMAND, 1), (QUERY, 1)])
+                self.assertTrue(subscribed.wait(3))
+                peer.publish(HEARTBEAT, json.dumps(heartbeat(DEVICE, 0)))
+                wait(lambda s: s['connection'] == 'Online')
+                remote.reserve(18, 'forceps', remote.snapshot()['revision'])
+                for action in ('grasp', 'deliver'):
+                    message = messages.get(timeout=3)
+                    request = decode(message.payload, DEVICE, 'Command')
+                    self.assertEqual(message.topic, COMMAND)
+                    self.assertEqual(request['body']['action'], action)
+                    self.assertEqual(message.properties.ResponseTopic, RESPONSE)
+                    self.assertEqual(message.properties.CorrelationData, request['data']['requestId'].encode())
+                    peer.publish(RESPONSE, json.dumps(reply(request, 'ACCEPTED', 1)), qos=1)
+                    done = grasp(request) if action == 'grasp' else reply(request, outcome='RELEASED')
+                    peer.publish(RESPONSE, json.dumps(done), qos=1)
+                wait(lambda s: not s['busy'])
+                self.assertEqual(remote.snapshot()['task']['outcome'], 'RELEASED')
+                self.assertEqual(len(remote.latency()), 2)
+                remote.request_stop()
+                message = messages.get(timeout=3)
+                stop = decode(message.payload, DEVICE, 'Command')
+                self.assertEqual(message.topic, COMMAND)
+                self.assertEqual(message.qos, 1)
+                self.assertFalse(message.retain)
+                self.assertEqual(stop['body'], {'action': 'stop', 'target': None})
+                rejected = reply(stop, 'REJECTED', 1)
+                rejected['body']['code'] = 'UNSUPPORTED_ACTION'
+                peer.publish(RESPONSE, json.dumps(rejected), qos=1)
+                wait(lambda s: s['stop']['state'] == 'REJECTED')
+                self.assertEqual(remote.snapshot()['task']['outcome'], 'RELEASED')
+            finally:
+                peer.disconnect()
+                peer.loop_stop()
+                remote.close()
+            self.assertFalse(remote.worker.is_alive())
+            with socket.socket() as probe:
+                self.assertNotEqual(probe.connect_ex(('127.0.0.1', port)), 0)
