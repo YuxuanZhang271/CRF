@@ -1,4 +1,4 @@
-"""Detect and annotate the SCOPE categories using the bundled YOLO model."""
+"""Detect and annotate the SCOPE categories using the local YOLO model."""
 
 from dataclasses import dataclass
 from pathlib import Path

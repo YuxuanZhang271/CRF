@@ -51,8 +51,8 @@
 - Preserve CB3 Freedrive's `teachMode()` / `endTeachMode()` compatibility calls unless the supported controller requirements change.
 - The pinned KDL parser uses the legacy `Joint.None` enum. `kinematics.py` adapts its non-moving joint converter for modern PyKDL's `Joint.Fixed`; retain the six-joint order and tip-speed validation when changing this compatibility boundary.
 - Treat `src/llm/streamingcommand_sdk/` as vendored source; retain licenses, notices, and provenance. `dependencies/kdl_parser` is the only declared submodule; preserve the recorded commit unless an update is requested.
-- Keep generated build files, caches, downloaded models, recordings, and logs out of Git. Retain the bundled YOLO weights, GTS SDK binaries, and SDK model manifest/configuration.
-- Keep local and downloaded checkpoints under `models/scope/` or `models/llm/`; the bundled Test-mode detector at `models/scope/yolov8n.pt` is the tracked exception.
+- Keep generated build files, caches, downloaded models, recordings, and logs out of Git. Retain the GTS SDK binaries and SDK model manifest/configuration.
+- Keep local and downloaded checkpoints under `models/scope/` or `models/llm/`. Keep the Test-mode detector at `models/scope/yolov8n.pt` local and ignored.
 - Put reusable project facts here or in relevant code documentation, not transient progress reports or machine-specific session notes.
 
 ## Validation

@@ -16,7 +16,7 @@ The flex-endo profile in `config/flex-endo.example.json` selects camera index/fo
 
 `-NoSCOPE` keeps the camera feed available but does not start YOLO or stage inference. It also disables tracking and SCOPE controls. This is different from disconnecting the camera.
 
-Test mode uses the bundled `models/scope/yolov8n.pt`; Full mode requires the paired Gastro28 segmentation and temporal checkpoints. Tracking requires a fresh observation for the selected category.
+For Test mode, copy `yolov8n.pt` to `models/scope/yolov8n.pt` after cloning. Git ignores the checkpoint. Full mode requires the paired Gastro28 segmentation and temporal checkpoints. Tracking requires a fresh observation for the selected category.
 
 ## Camera intrinsics and distortion correction
 
