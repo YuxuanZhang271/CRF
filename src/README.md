@@ -1,0 +1,43 @@
+# Source architecture
+
+This directory contains CRF’s application code. The supported full-system entry point is the PowerShell launcher at `flex_endo_robo/flex_endo/Start-FlexControl.ps1`; it starts the native Flex driver and then runs `app.py`. `app.py` is the composition root and is not the documented standalone launcher.
+
+## Runtime flow
+
+```text
+Start-FlexControl.ps1
+  ├─ reads config/flex-endo.local.json or its example profile
+  ├─ starts the native Flex driver when FlexEndo hardware is enabled
+  └─ starts app.py
+       ├─ creates the UR5 relay and Flex controller
+       ├─ starts camera capture and optional SCOPE inference
+       ├─ starts optional ASR+LLM
+       ├─ coordinates dashboard and voice tasks
+       └─ records the local session
+```
+
+`-NoFlexEndo`, `-NoLLM`, and `-NoSCOPE` are one-way launch overrides: they disable components even when the profile enables them. `-NoSCOPE` retains camera preview while skipping detector and stage workers. The profile loader validates settings before the launcher starts hardware.
+
+## Packages
+
+| Folder | Responsibility | Guide |
+|---|---|---|
+| `flex_endo_robo/` | UR5 kinematics/RTDE, Flex control, native driver | [Flex-Endo robot](flex_endo_robo/README.md) |
+| `llm/` | Local speech recognition, Stop detection, task mapping, ASR/LLM integration | [Voice service](llm/README.md) |
+| `scope/` | Camera capture, YOLO detection, segmentation, stage recognition | [SCOPE vision](scope/README.md) |
+| `scrub_nurse_robo/` | Reserved for the scrub-nurse PC integration; no runtime is implemented yet | [Scrub Nurse](scrub_nurse_robo/README.md) |
+| `utilities/` | Shared runtime, recording/replay, model preparation, and dashboard assets | [Utilities](utilities/README.md) |
+
+`app.py` connects these packages through the shared task coordinator. Hardware control and safety checks remain in the robot packages; UI handlers do not execute robot work independently.
+
+## Task entry and shutdown
+
+The dashboard and voice service use one task coordinator. It checks tracking prerequisites before changing the camera category, waits for an observation outside the control lock and verifies the revision again before activation. The task executor manages progress. The robot control node owns RCM reset geometry, constrained servo steps and model motion.
+
+On Ctrl+C or a server failure, the coordinator blocks new work and cancels the executor. The control node and relay stay available for the stop acknowledgement. An in-flight stop retains ownership of its confirmation. The node stops before the speech thread is joined. Dashboard session shutdown keeps its separate PolyScope Stop confirmation.
+
+## Configuration and cross-PC work
+
+Per-PC JSON profiles live in the repository-level `config/` directory. `utilities/config.py` loads and validates the flex-endo profile; `utilities/constants.py` contains shared identifiers and invariant choices. Copy an example to a matching `*.local.json` for machine-specific edits; those files are ignored by Git.
+
+The MQTT dual-PC design, device identity migration, independent recording, and cross-PC latency plan are documented in [`../communication_protocol.md`](../communication_protocol.md). Those communication utilities and scrub-nurse runtime are planned, not current runtime behavior.

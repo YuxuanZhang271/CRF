@@ -1,83 +1,91 @@
 param(
-    [ValidateSet('Debug', 'Release')]
-    [string]$Configuration = 'Debug',
-    [ValidateSet('Planned', 'Encoder', 'Simulated')]
-    [string]$Feedback = 'Planned',
-    [ValidateRange(1, 65535)]
-    [int]$Port = 8080,
-    [switch]$FullApp = $true,
-    [string]$RobotIp,
-    [ValidateRange(-180.0, 180.0)]
-    [double]$CameraRollOffsetDeg,
-    [switch]$FlexOnly,
-    [ValidatePattern('^COM[0-9]+$')]
-    [string]$GasPort = 'COM4',
-    [ValidateRange(-30.0, 30.0)]
-    [double]$WaterVelocity = 30
+    [switch]$NoFlexEndo,
+    [switch]$NoLLM,
+    [switch]$NoSCOPE
 )
 
 $ErrorActionPreference = 'Stop'
-if ($WaterVelocity -eq 0) { throw 'WaterVelocity must be nonzero.' }
-
-if ($FlexOnly -and $FullApp -and $PSBoundParameters.ContainsKey('FullApp')) {
-    throw 'Choose either -FullApp or -FlexOnly.'
-}
-$runFullApp = $FullApp -and !$FlexOnly
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../..')).ProviderPath
-$buildFolder = Join-Path $PSScriptRoot "build/Win32/$Configuration"
-$driverPath = Join-Path $buildFolder 'FlexEndoscopeDriver.exe'
-if (!(Test-Path -LiteralPath $driverPath -PathType Leaf)) {
-    throw "Driver executable missing at '$driverPath'. Build the Visual Studio solution in $Configuration | x86."
+$python = Get-Command python -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if (!$python) {
+    throw 'Python was not found. Activate the crf Conda environment before starting CRF.'
 }
-if (Get-Process -Name 'FlexEndoscopeDriver' -ErrorAction SilentlyContinue) {
-    throw 'Close the current Flex driver before starting this control session.'
-}
-
-$python = Get-Command python -CommandType Application | Select-Object -First 1
 if ($env:CONDA_DEFAULT_ENV -ne 'crf') {
     throw 'Activate the crf Conda environment before running this script.'
 }
 
-$appOptions = @('--port-web', $Port)
-if (!$runFullApp) {
-    if ($PSBoundParameters.ContainsKey('RobotIp')) {
-        throw 'RobotIp requires full-app mode.'
-    }
-    $appOptions += '--flex-only'
-}
-if ($PSBoundParameters.ContainsKey('RobotIp')) { $appOptions += @('--robot-ip', $RobotIp) }
-if ($PSBoundParameters.ContainsKey('CameraRollOffsetDeg')) {
-    $appOptions += @('--camera-roll-offset-deg', $CameraRollOffsetDeg.ToString([Globalization.CultureInfo]::InvariantCulture))
-}
-$driverOptions = @{
-    FilePath = $driverPath
-    WorkingDirectory = $buildFolder
-    NoNewWindow = $true
-    PassThru = $true
-    ArgumentList = @('--managed-session', '--gas-port', $GasPort,
-        '--water-velocity', $WaterVelocity.ToString([Globalization.CultureInfo]::InvariantCulture))
-}
-switch ($Feedback) {
-    'Planned' {
-        if ($runFullApp) { $driverOptions.ArgumentList += '--planned-full' }
-        else { $driverOptions.ArgumentList += '--manual-bench' }
-    }
-    'Simulated' { $driverOptions.ArgumentList += '--simulate' }
+$configValidator = Join-Path $repoRoot 'src/utilities/config.py'
+& $python.Source $configValidator --validate
+if ($LASTEXITCODE -ne 0) {
+    throw 'Flex-Endo settings validation failed; no hardware was started.'
 }
 
-$driver = Start-Process @driverOptions
+$configDir = Join-Path $repoRoot 'config'
+$localConfig = Join-Path $configDir 'flex-endo.local.json'
+$configPath = if (Test-Path -LiteralPath $localConfig -PathType Leaf) {
+    $localConfig
+} else {
+    Join-Path $configDir 'flex-endo.example.json'
+}
 try {
-    if ($driver.WaitForExit(400)) {
-        throw "The Flex driver exited during startup (code $($driver.ExitCode)). See its console output."
+    $settings = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
+} catch {
+    throw "Could not read the flex-endo settings at '$configPath': $_"
+}
+$gasPort = [string]$settings.flex_driver.gas_port
+$waterVelocity = [double]$settings.flex_driver.water_velocity
+$webPort = [int]$settings.web.port
+
+$runFlexEndo = !$NoFlexEndo -and $settings.components.flex_endo
+$runLLM = !$NoLLM -and $settings.components.llm
+$runSCOPE = !$NoSCOPE -and $settings.components.scope
+
+if (Get-Process -Name 'FlexEndoscopeDriver' -ErrorAction SilentlyContinue) {
+    throw 'Close the current Flex driver before starting this control session.'
+}
+
+$driver = $null
+$buildFolder = Join-Path $PSScriptRoot "build/Win32/$($settings.flex_driver.configuration)"
+$driverPath = Join-Path $buildFolder 'FlexEndoscopeDriver.exe'
+$appOptions = @()
+if (!$runFlexEndo) { $appOptions += '--no-flex-endo' }
+if (!$runLLM) { $appOptions += '--no-llm' }
+if (!$runSCOPE) { $appOptions += '--no-scope' }
+
+try {
+    if ($runFlexEndo) {
+        if (!(Test-Path -LiteralPath $driverPath -PathType Leaf)) {
+            throw "Driver executable missing at '$driverPath'. Build the Visual Studio solution in $($settings.flex_driver.configuration) | x86."
+        }
+
+        $driverOptions = @{
+            FilePath = $driverPath
+            WorkingDirectory = $buildFolder
+            NoNewWindow = $true
+            PassThru = $true
+            ArgumentList = @('--managed-session', '--gas-port', $gasPort,
+                '--water-velocity', $waterVelocity.ToString([Globalization.CultureInfo]::InvariantCulture))
+        }
+        switch ($settings.flex_driver.feedback) {
+            'Planned' { $driverOptions.ArgumentList += '--planned-full' }
+            'Simulated' { $driverOptions.ArgumentList += '--simulate' }
+        }
+        $driver = Start-Process @driverOptions
+        if ($driver.WaitForExit(400)) {
+            throw "The Flex driver exited during startup (code $($driver.ExitCode)). See its console output."
+        }
     }
-    Write-Host "Flex Web UI: http://127.0.0.1:$Port"
+
+    Write-Host "CRF Web UI: http://$($settings.web.host):$webPort"
     Write-Host 'Use Ctrl+C to stop the session.'
     & $python.Source (Join-Path $repoRoot 'src/app.py') @appOptions
     if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne -1073741510) {
         throw "The Web UI exited with code $LASTEXITCODE."
     }
 } finally {
-    # Heartbeat expiry stops motion. Closing the app ends the managed driver session.
-    [void]$driver.WaitForExit(21000)
-    $driver.Dispose()
+    if ($null -ne $driver) {
+        # Heartbeat expiry stops motion. Closing the app ends the managed driver session.
+        [void]$driver.WaitForExit(21000)
+        $driver.Dispose()
+    }
 }

@@ -339,19 +339,32 @@ class FlexControl:
         return (node._arm_ready() and node.arm_mode == "rcm" and node.rcm_enabled
                 and node.rcm_world_point is not None and node.rcm_ref_axis is not None)
 
+    def at_roll_edge(self, sign):
+        return sign * self.status.roll >= self._roll_limit() - .05
+
+    def hold_reset_zero(self, joints=None):
+        """Hold bend and roll through arm alignment, then remember the settled pose."""
+        self._horizon_paused = True
+        self._zero_hold_joints = None if joints is None else joints.copy()
+
+    def check_tracking_ready(self, node, *, require_idle=True):
+        """Check static requirements before interruption and idle state after acknowledgement."""
+        if not self._rcm_ready(node):
+            raise ValueError("Tracking requires an active UR5 RCM and fresh joint feedback.")
+        if not self.ready() or (require_idle and (
+                not self.stop_acknowledged() or not self._available_for_request()
+                or self.keys or self.pending or self.procedure)):
+            raise ValueError("Tracking requires calibrated, idle Flex hardware.")
+        if not self.status.flags & ipc.TRACK_HORIZON_SUPPORTED:
+            raise ValueError("Rebuild and restart the Flex driver for horizon-constrained tracking.")
+
     def set_tracking(self, enabled, node):
         if not enabled:
             self.cancel_tracking()
             return True
         if self.tracking:
             return True
-        if not self._rcm_ready(node):
-            raise ValueError("Tracking requires an active UR5 RCM and fresh joint feedback.")
-        if (not self.ready() or not self.stop_acknowledged() or not self._available_for_request()
-                or self.keys or self.pending or self.procedure):
-            raise ValueError("Tracking requires calibrated, idle Flex hardware.")
-        if not self.status.flags & ipc.TRACK_HORIZON_SUPPORTED:
-            raise ValueError("Rebuild and restart the Flex driver for horizon-constrained tracking.")
+        self.check_tracking_ready(node)
         obs = self.camera.observation()
         if obs is None or obs.category is None or not self._fresh(obs):
             raise ValueError("Select one YOLO category and wait for a fresh camera frame.")

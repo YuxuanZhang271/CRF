@@ -681,8 +681,8 @@ public:
         return motion_.fault() ? 1 : 0;
     }
 
-    std::wstring gasPort = L"COM4";
-    double waterVelocity = 30;
+    std::wstring gasPort;
+    double waterVelocity = 0;
 
 private:
     static bool isSpray(uint32_t action) { return action >= WaterSpray && action <= CleanLens; }
@@ -1203,8 +1203,9 @@ private:
 
 int wmain(int argc, wchar_t** argv) {
     bool simulated = false, manualBench = false, plannedFull = false, managedSession = false;
-    std::wstring gasPort = L"COM4";
-    double waterVelocity = 30;
+    bool hasGasPort = false, hasWaterVelocity = false;
+    std::wstring gasPort;
+    double waterVelocity = 0;
     for (int i = 1; i < argc; ++i) {
         if (std::wcscmp(argv[i], L"--simulate") == 0) simulated = true;
         else if (std::wcscmp(argv[i], L"--manual-bench") == 0) manualBench = true;
@@ -1214,12 +1215,14 @@ int wmain(int argc, wchar_t** argv) {
             gasPort = argv[++i];
             if (gasPort.size() < 4 || gasPort.substr(0, 3) != L"COM" ||
                 gasPort.find_first_not_of(L"0123456789", 3) != std::wstring::npos) return 2;
+            hasGasPort = true;
         }
         else if (std::wcscmp(argv[i], L"--water-velocity") == 0 && i + 1 < argc) {
             wchar_t* end = nullptr;
             waterVelocity = std::wcstod(argv[++i], &end);
             if (!end || *end || !std::isfinite(waterVelocity) || waterVelocity == 0 ||
                 std::abs(waterVelocity) > 30) return 2;
+            hasWaterVelocity = true;
         }
         else {
             std::fprintf(stderr, "Unknown Flex driver option.\n");
@@ -1228,6 +1231,10 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (int(manualBench) + int(plannedFull) > 1) {
         std::fprintf(stderr, "Conflicting Flex driver options.\n");
+        return 2;
+    }
+    if (!hasGasPort || !hasWaterVelocity) {
+        std::fprintf(stderr, "Flex driver requires --gas-port and --water-velocity from the device profile.\n");
         return 2;
     }
     const HANDLE singleton = CreateMutexW(nullptr, FALSE, DriverMutex);

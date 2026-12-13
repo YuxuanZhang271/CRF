@@ -1,17 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
-Global web UI for the FlexEndoRobo controls and SCOPE camera.
-
-Usage:
-    python src/app.py --robot-ip 192.168.1.10
-"""
+"""Internal web app launched by Start-FlexControl.ps1."""
 import argparse
 import json
 import logging
 import math
 import threading
-import time
 import uuid
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from contextlib import ExitStack
@@ -20,34 +14,32 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from flex_endo_robo.control_node import (
-    DEFAULT_JOG_SPEED_SCALE,
     FLEX_MAX_BEND,
-    JOG_SPEED_SCALES,
     MAX_RCM_CONE_DEG,
     MIN_RCM_CONE_DEG,
     ControlNode,
 )
 from flex_endo_robo.flex_endo.flex_control import MAX_FLEX_BEND_DEG, MIN_FLEX_BEND_DEG, FlexControl
 from flex_endo_robo.flex_endo.flex_ipc import MIN_SPEED_DEG_S, SPEED_PRESETS_DEG_S, FlexClient
-from flex_endo_robo.ur5_rtde_server import TCP_HOST, TCP_PORT, UR5_IP, open_relay, serve_relay
-from scope.camera import CAMERA_INDEX, CameraFeed
-from scope.yolo import MODEL_PATH
-from scope.catalog import SURGICAL_MODEL_PATH, TEMPORAL_MODEL_PATH, TIPS_PATH, category_metadata
-from runtime.status import COMMAND_NAMES, RECORDINGS_DIR, Recorder, Status, app_state
-from runtime.keyboard_listener import KeyboardListener
-from runtime.tasks import (
-    ARM_INTERRUPT_CONFIRM_TIMEOUT_S, FLEX_STOP_CONFIRM_TIMEOUT_S,
+from flex_endo_robo.ur5_rtde_server import TCP_HOST, open_relay, serve_relay
+from scope.camera import CameraFeed
+from utilities.runtime.events import record_event
+from utilities.runtime.status import COMMAND_NAMES, Recorder, Status, app_state
+from utilities.runtime.keyboard_listener import KeyboardListener
+from utilities.runtime.tasks import (
+    ARM_INTERRUPT_CONFIRM_TIMEOUT_S, DASHBOARD_CONFIRM_TIMEOUT_S,
     TASK_NAMES, TaskCoordinator, TaskExecutor, TaskState,
 )
 from llm import LLMService
-from recording.server import RecordingArchive, serve_recording
-from runtime.diagnostics import DiagnosticLog, RunLog
-from runtime.performance import PerformanceMonitor
+from utilities.recording.server import RecordingArchive, serve_recording
+from utilities.runtime.diagnostics import DiagnosticLog, RunLog
+from utilities.runtime.performance import PerformanceMonitor
+from utilities.config import load_flex_endo_settings
 
 log = logging.getLogger("WindowsApp")
-DASHBOARD_CONFIRM_TIMEOUT_S = 10.0
-STATIC_DIR = Path(__file__).with_name("ui")
+STATIC_DIR = Path(__file__).resolve().parent / "utilities" / "ui"
 STATIC_ROUTES = {
+    "/static/distortion.js": ("distortion.js", "text/javascript; charset=utf-8"),
     "/": ("index.html", "text/html; charset=utf-8"),
     "/live": ("live.html", "text/html; charset=utf-8"),
     "/static/live.css": ("live.css", "text/css; charset=utf-8"),
@@ -97,7 +89,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _json(self, obj, code=200):
         if getattr(self, '_audit', None) is not None:
-            self.server.recorder.event('command_result', {
+            record_event(self.server.recorder, 'command_result', {
                 **self._audit, 'http_status': code, 'response': obj,
             })
         self._send(code, 'application/json', json.dumps(obj).encode('utf-8'))
@@ -135,16 +127,21 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._json(diagnostics.snapshot(after) if diagnostics else {'sequence': 0, 'messages': []})
             service = getattr(self.server, 'llm', None)
             self._json(service.snapshot(after) if service else {
-                'enabled': False, 'phase': 'unavailable', 'error': 'LLM service unavailable.',
+                'enabled': False, 'disabled': True, 'phase': 'disabled',
+                'reason': 'ASR+LLM disabled by launch option.',
                 'sequence': 0, 'events': []})
         elif url.path == '/api/config':
+            camera = self.server.camera.status()
             self._json({
                 'tasks': [{'id': i, 'label': name}
                           for i, name in enumerate(TASK_NAMES) if 1 <= i <= 15],
-                'categories': category_metadata(self.server.camera.status().get('mode', 'test')),
+                'categories': camera.get('categories', []) if camera.get('scope_enabled', True) else [],
             })
         elif url.path == '/api/camera/state':
-            self._json({**self.server.camera.status(), 'zoom': self.server.tasks.snapshot()['zoom']})
+            task = self.server.tasks.snapshot()
+            self._json({**self.server.camera.status(), 'zoom': task['zoom'],
+                        'correction_locked': (task['id'] == 16 or self.server.stopping
+                                              or self.server.interrupting)})
         elif url.path == '/api/camera/stream':
             try:
                 revision = int(parse_qs(url.query).get('revision', [''])[0])
@@ -188,8 +185,11 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json({'error': 'Request must come from the control panel'}, 403)
 
         if self.path == '/api/llm/listen':
+            service = getattr(self.server, 'llm', None)
+            if service is None:
+                return self._json({'error': 'ASR+LLM is disabled by the launch option.'}, 503)
             try:
-                return self._json(self.server.llm.set_enabled(body.get('enabled')))
+                return self._json(service.set_enabled(body.get('enabled')))
             except (ValueError, RuntimeError) as error:
                 return self._json({'error': str(error)}, 409)
 
@@ -216,7 +216,7 @@ class _Handler(BaseHTTPRequestHandler):
             if (not all(isinstance(body.get(key), str) for key in ('source', 'message', 'level'))
                     or len(body['message']) > 3000):
                 return self._json({'error': 'Expected a console source, message and level.'}, 400)
-            self.server.recorder.event('console', {**body, 'origin': 'dashboard'})
+            record_event(self.server.recorder, 'console', {**body, 'origin': 'dashboard'})
             level = {'error': logging.ERROR, 'warning': logging.WARNING}.get(body['level'], logging.INFO)
             log.log(level, '[%s] %s', body['source'][:80], body['message'],
                     extra={'from_dashboard': True})
@@ -262,7 +262,7 @@ class _Handler(BaseHTTPRequestHandler):
                     self._audit['pose_at_request'] = app_state(self.server)
                 except TimeoutError as error:
                     self._audit['pose_at_request'] = {'error': str(error)}
-            self.server.recorder.event('command', self._audit)
+            record_event(self.server.recorder, 'command', self._audit)
 
         if self.path == '/api/cmd/freedrive':
             return self._freedrive_command(body)
@@ -279,23 +279,28 @@ class _Handler(BaseHTTPRequestHandler):
                 self.server.tasks.update(zoom=float(zoom))
             return self._json({'ok': True, 'zoom': float(zoom)})
 
-        if self.path in ('/api/camera/category', '/api/camera/mode', '/api/camera/flow'):
+        if self.path in ('/api/camera/category', '/api/camera/mode', '/api/camera/flow', '/api/camera/undistort'):
             switching = self.path == '/api/camera/mode'
             flow_change = self.path == '/api/camera/flow'
-            if not switching and not flow_change and 'category' not in body:
+            correction_change = self.path == '/api/camera/undistort'
+            if correction_change and type(body.get('revision')) is not int:
+                return self._json({'error': 'Expected an integer camera revision.'}, 400)
+            if self.path == '/api/camera/category' and 'category' not in body:
                 return self._json({'error': 'Expected a category ID or null'}, 400)
-            if flow_change and type(body.get('enabled')) is not bool:
+            if (flow_change or correction_change) and type(body.get('enabled')) is not bool:
                 return self._json({'error': 'Expected enabled to be true or false.'}, 400)
             try:
                 with self.server.node.control_lock:
                     if self.server.tasks.snapshot()['id'] == 16:
-                        return self._json({'error': 'Use INTERRUPT before changing the tracked category, flow refinement, or perception mode.'}, 409)
+                        return self._json({'error': 'Use INTERRUPT before changing camera settings during tracking.'}, 409)
                     if self.server.stopping or self.server.interrupting:
                         return self._json({'error': 'Wait for stopping to finish before changing camera perception settings.'}, 409)
                     prior = self.server.camera.status()['revision']
                     if 'revision' in body and (type(body['revision']) is not int or body['revision'] != prior):
                         return self._json({'error': 'Camera selection changed. Retry with the current state.'}, 409)
-                    if flow_change:
+                    if correction_change:
+                        state = self.server.camera.select_undistort(body['enabled'])
+                    elif flow_change:
                         state = self.server.camera.select_flow(body['enabled'])
                     elif switching:
                         state = self.server.camera.select_mode(body.get('mode'))
@@ -356,10 +361,6 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json({'error': 'Command unavailable. Check the current mode and diagnostics.'}, 409)
         self._json({'ok': True})
 
-    def _task_event(self, task, reason):
-        self.server.recorder.event('task', {**task, 'reason': reason})
-        log.info('TASK %s · %s (%s)', task['id'], task['name'], reason)
-
     def _freedrive_command(self, body):
         enabled, lease = body.get('enabled'), body.get('lease')
         if type(enabled) is not bool or (enabled and (
@@ -395,7 +396,7 @@ class _Handler(BaseHTTPRequestHandler):
         return self._json({'ok': not bool(failure), 'error': failure}, 503 if failure else 200)
 
     def _interrupt_motion(self, task_id=0, zoom=None):
-        body, code = TaskCoordinator(self.server).select(task_id, zoom)
+        body, code = self.server.coordinator.select(task_id, zoom)
         self._json(body, code)
 
     def _stop_session(self):
@@ -405,23 +406,29 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._json({'error': 'Left-column controls require TASK 0. Use INTERRUPT.'}, 409)
             if self.server.stopping:
                 return self._json({'error': 'Control session is already stopping.'}, 503)
-            self.server.stopping = True
-            self.server.executor.cancel()
-            node.cancel_motion()
-            flex_request = (node.flex.stop_request
-                            if node.flex is not None and node.flex_stop_delivered else None)
+            self.server.coordinator.begin_session_stop()
+            try:
+                node.cancel_motion()
+                flex_request = (node.flex.stop_request
+                                if node.flex is not None and node.flex_stop_delivered else None)
+            except (OSError, RuntimeError):
+                log.exception('Could not send Flex stop. Continuing with UR5 shutdown.')
+                flex_request = None
         try:
             self._confirm_stop(flex_request)
         finally:
+            self.server.coordinator.finish_session_stop()
             self.server.shutdown()
 
     def _confirm_stop(self, flex_request):
         relay = self.server.relay
         try:
             result = relay.submit('estop') if relay is not None else None
-        except RuntimeError as error:
-            return self._json({'error': str(error), 'flex_stop_sent': flex_request is not None}, 503)
-        flex_state = self._wait_for_flex_stop(flex_request)
+        except (RuntimeError, OSError) as error:
+            flex_state = self.server.coordinator.wait_for_flex_stop(flex_request)
+            return self._json({'error': str(error), 'arm': 'unconfirmed', 'flex': flex_state,
+                               'flex_stop_sent': flex_request is not None}, 503)
+        flex_state = self.server.coordinator.wait_for_flex_stop(flex_request)
         flex_stopped = flex_state != 'unconfirmed'
         if result is None:
             return self._json({'ok': True, 'arm': 'disabled', 'flex': flex_state} if flex_stopped else
@@ -437,20 +444,6 @@ class _Handler(BaseHTTPRequestHandler):
         if not flex_stopped:
             return self._json({'error': 'PolyScope stopped. Flex did not confirm Stop.'}, 503)
         self._json({'ok': True, 'arm': 'confirmed', 'flex': flex_state})
-
-    def _wait_for_flex_stop(self, flex_request, *, idle=False):
-        flex = self.server.node.flex
-        if flex is None:
-            return 'disabled'
-        if flex_request is not None:
-            deadline = time.monotonic() + FLEX_STOP_CONFIRM_TIMEOUT_S
-            while time.monotonic() < deadline:
-                with self.server.node.control_lock:
-                    if (flex.stop_acknowledged(flex_request) and
-                            (not idle or (flex.status.action == 0 and flex.stop_request is None))):
-                        return 'confirmed'
-                time.sleep(0.01)
-        return 'unconfirmed'
 
     def _dispatch(self, body):
         node = self.server.node
@@ -552,37 +545,15 @@ def main():
 
 def _run_app():
 
-    ap = argparse.ArgumentParser()
-    ap.add_argument('--urdf', default=Path(__file__).with_name('flex_endo_robo') / 'ur5_endo_flex.urdf',
-                    help='Path to ur5_endo_flex.urdf')
-    ap.add_argument('--robot-ip', default=UR5_IP, help='UR5 IP address')
-    ap.add_argument('--relay-port', type=int, default=TCP_PORT, help='Internal RTDE relay port')
-    ap.add_argument('--port-web', type=int, default=8080)
-    ap.add_argument('--host-web', default='127.0.0.1')
-    ap.add_argument('--rcm-local', nargs=3, type=float, default=[0.0, 0.0, -0.30])
-    ap.add_argument('--tip-local', nargs=3, type=float, default=[0.0, 0.0, 0.20195])
-    ap.add_argument('--jog-speed-scale', type=float, default=DEFAULT_JOG_SPEED_SCALE,
-                    choices=JOG_SPEED_SCALES,
-                    help='Manual arm speed factor relative to the speed limits (10 uses the full limit)')
-    ap.add_argument('--camera-index', type=int, default=CAMERA_INDEX,
-                    help='Camera device index for the current platform')
-    ap.add_argument('--camera-roll-offset-deg', type=float, default=0.0,
-                    help='Measured optical roll relative to the modeled Flex camera, about its forward axis')
-    ap.add_argument('--model', type=Path, default=MODEL_PATH, help='Path to YOLO weights')
-    ap.add_argument('--surgical-model', type=Path, default=SURGICAL_MODEL_PATH,
-                    help='Paired Gastro28 segmentation weights for full perception mode')
-    ap.add_argument('--temporal-model', type=Path, default=TEMPORAL_MODEL_PATH,
-                    help='Gastro28 online temporal checkpoint (Causal MS-TCN or TeCNO)')
-    ap.add_argument('--stage-tips', type=Path, default=TIPS_PATH,
-                    help='JSON mapping stage IDs 1–7 to doctor tip text')
-    ap.add_argument('--recordings-dir', type=Path, default=RECORDINGS_DIR,
-                    help='Session recording output directory (default: recordings in repository root)')
-    ap.add_argument('--llm-config', type=Path, default=Path(__file__).with_name('llm') / 'settings.json')
-    ap.add_argument('--microphone', help='Input device name; default: system microphone')
-    run_mode = ap.add_mutually_exclusive_group()
-    run_mode.add_argument('--camera-only', action='store_true', help='Passive camera preview')
-    run_mode.add_argument('--flex-only', action='store_true', help='Connect Flex hardware without opening RTDE')
-    run_mode.add_argument('--arm-only', action='store_true', help='Use RTDE and modeled Flex without a motor driver')
+    settings = load_flex_endo_settings()
+    ap = argparse.ArgumentParser(description='Internal web app; launch through Start-FlexControl.ps1.')
+    ap.add_argument('--no-flex-endo', action='store_true',
+                    help='Do not connect to either FlexEndo or UR5 hardware')
+    ap.add_argument('--no-llm', action='store_true',
+                    help='Do not start speech recognition or the language model')
+    ap.add_argument('--no-scope', '--NoSCOPE', dest='no_scope', action='store_true',
+                    help='Keep camera preview but disable computer-vision inference')
+    ap.set_defaults(**settings.app_defaults())
     args = ap.parse_args()
     if not -180.0 <= args.camera_roll_offset_deg <= 180.0:
         ap.error('--camera-roll-offset-deg must be between -180 and 180')
@@ -600,15 +571,18 @@ def _run_app():
             srv.archive = RecordingArchive(args.recordings_dir)
             srv.relay = None
             relay_port = args.relay_port
-            if not (args.camera_only or args.flex_only):
+            if not args.no_flex_endo:
                 relay_server, srv.relay = resources.enter_context(open_relay(
                     args.robot_ip, TCP_HOST, relay_port, urdf_path=args.urdf,
                     rcm_point_local=args.rcm_local, tip_local=args.tip_local))
                 relay_port = relay_server.getsockname()[1]
             srv.camera = resources.enter_context(CameraFeed(args.camera_index, args.model,
                 surgical_model=args.surgical_model, temporal_model=args.temporal_model,
-                stage_tips=args.stage_tips))
-            flex = (None if args.camera_only or args.arm_only else
+                stage_tips=args.stage_tips, vision_enabled=not args.no_scope,
+                capture_width=args.camera_width, capture_height=args.camera_height,
+                capture_fps=args.camera_fps, capture_fourcc=args.camera_fourcc,
+                calibration_path=args.camera_intrinsics_path))
+            flex = (None if args.no_flex_endo else
                     FlexControl(FlexClient(), srv.camera,
                                 camera_roll_offset_deg=args.camera_roll_offset_deg))
             srv.node = ControlNode(
@@ -620,8 +594,11 @@ def _run_app():
                 jog_speed_scale=args.jog_speed_scale,
                 flex=flex,
             )
-            srv.recorder = Recorder(Status(srv, vars(args)), args.recordings_dir)
+            srv.recorder = Recorder(Status(srv, vars(args)), args.recordings_dir,
+                                    segment_seconds=args.recording_segment_seconds,
+                                    state_hz=args.recording_state_hz)
             srv.executor = TaskExecutor(srv)
+            srv.coordinator = TaskCoordinator(srv)
             srv.node.task_executor = srv.executor
             srv.keyboard = KeyboardListener().start()
             resources.callback(srv.keyboard.close)
@@ -636,11 +613,17 @@ def _run_app():
                 relay_thread.start()
                 resources.callback(relay_thread.join)
                 resources.callback(relay_shutdown.set)
+            srv.llm = None
+            if not args.no_llm:
+                srv.llm = LLMService(srv, args.llm_config, args.microphone)
+                resources.callback(srv.llm.close)
+            # ExitStack runs in reverse. Keep control feedback alive through the
+            # stop acknowledgement, then stop the node before joining speech.
             resources.callback(srv.node.stop)
-            srv.llm = LLMService(srv, args.llm_config, args.microphone)
-            resources.callback(srv.llm.close)
             srv.node.start(connect_arm=srv.relay is not None)
-            srv.llm.start()
+            resources.callback(srv.coordinator.shutdown)
+            if srv.llm is not None:
+                srv.llm.start()
             log.info("Web panel: http://%s:%d", args.host_web, srv.server_port)
             try:
                 srv.serve_forever()

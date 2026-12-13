@@ -162,3 +162,7 @@ models/
 secrets/
 *.secret
 config.local.*
+/config/*.local.json
+
+# Local calibration captures, previews and measured camera intrinsics
+/calibration/

@@ -21,6 +21,11 @@ class SurgicalDetector(Detector):
         self._flow_refiner = TemporalMaskRefiner()
         self.segmentation_masks = None
 
+    def reset_flow(self):
+        """Discard temporal masks after a change of camera geometry."""
+        self._flow_refiner.reset()
+        self.segmentation_masks = None
+
     def detect(self, frame, category, *, captured_at=None, flow_enabled=True):
         # Always infer all classes. Selection only filters drawing/target lookup.
         result = self.model.predict(frame, imgsz=512, conf=.25, iou=.7,

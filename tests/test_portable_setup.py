@@ -78,8 +78,8 @@ class PortableProjectPaths(unittest.TestCase):
         self.assertEqual(catalog.TIPS_PATH, self.checkout / 'src/scope/stage_tips.json')
 
     def test_preparation_and_recordings_follow_a_moved_checkout(self):
-        prepare = runpy.run_path(str(self.copy_config(Path('src/tools/prepare_models.py'))))
-        status = runpy.run_path(str(self.copy_config(Path('src/runtime/status.py'))))
+        prepare = runpy.run_path(str(self.copy_config(Path('src/utilities/tools/prepare_models.py'))))
+        status = runpy.run_path(str(self.copy_config(Path('src/utilities/runtime/status.py'))))
         self.assertEqual(prepare['LLM_CACHE'], self.checkout / 'models/llm')
         self.assertEqual(prepare['SCOPE_MODELS'], self.checkout / 'models/scope')
         self.assertEqual(Path(prepare['_sdk_environment']()['HF_HUB_CACHE']),

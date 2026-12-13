@@ -6,6 +6,7 @@ import logging
 import math
 import select
 import socket
+import sys
 import threading
 import time
 from concurrent.futures import Future
@@ -14,14 +15,17 @@ from pathlib import Path
 
 import numpy as np
 
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from utilities.constants import DEFAULT_RCM_LOCAL, DEFAULT_TIP_LOCAL
+from utilities.config import load_flex_endo_settings
+
 if __package__:
     from .kinematics import EndoscopeKinematics, rcm_axis_from_angles, rcm_tip_angles
 else:
     from kinematics import EndoscopeKinematics, rcm_axis_from_angles, rcm_tip_angles
 
-UR5_IP = "192.168.1.10"
 TCP_HOST = "127.0.0.1"     # Local loopback
-TCP_PORT = 9000
 UR_DASHBOARD_PORT = 29999
 PERIOD = 1.0 / 125.0
 LINEAR_JOG_PERIOD = 4 * PERIOD
@@ -735,7 +739,7 @@ def handle_client(conn, relay, shutdown):
 
 @contextmanager
 def open_relay(robot_ip, host, port, *, urdf_path=None,
-               rcm_point_local=(0., 0., -0.30), tip_local=(0., 0., 0.20195)):
+               rcm_point_local=DEFAULT_RCM_LOCAL, tip_local=DEFAULT_TIP_LOCAL):
     """Bind the local port and initialize RTDE before starting any workers."""
     try:
         from rtde_control import RTDEControlInterface
@@ -805,11 +809,12 @@ def serve_relay(server, relay, shutdown_event):
 def main():
     logging.basicConfig(level=logging.INFO, format="[RTDE] %(asctime)s - %(message)s")
     try:
-        with open_relay(UR5_IP, TCP_HOST, TCP_PORT) as (server, relay):
+        settings = load_flex_endo_settings()
+        with open_relay(settings.robot_ip, TCP_HOST, settings.relay_port) as (server, relay):
             serve_relay(server, relay, threading.Event())
     except KeyboardInterrupt:
         pass
-    except (OSError, RuntimeError) as error:
+    except (OSError, RuntimeError, ValueError) as error:
         log.error("Relay failed: %s", error)
         return 1
     return 0

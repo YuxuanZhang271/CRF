@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "device": "scrub-nurse",
+  "note": "Shared communication and recording defaults only. Add scrub-nurse controller settings when its runtime is integrated.",
+  "mqtt": {
+    "broker_host": "192.168.31.216",
+    "broker_port": 1883,
+    "heartbeat_interval_s": 30
+  },
+  "recording": {
+    "directory": "recordings",
+    "segment_seconds": 300,
+    "state_hz": 20
+  }
+}

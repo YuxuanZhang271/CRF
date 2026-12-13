@@ -16,8 +16,8 @@ sys.path[:0] = [str(ROOT / 'src'), str(ROOT / 'src/llm/streamingcommand_sdk/src'
 
 from llm.fast_stop import has_stop_word
 from llm.service import LLMService
-from runtime.status import Recorder
-from runtime.tasks import TaskCoordinator, TaskState
+from utilities.runtime.status import Recorder
+from utilities.runtime.tasks import TaskCoordinator, TaskState
 from streamingcommand import StreamingCommand, StreamingConfig
 from streamingcommand._runtime.asr_backend import FakeASR
 

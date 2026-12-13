@@ -30,6 +30,6 @@ dependencies = [
     "tzdata>=2024; sys_platform == 'win32'",
 ]
 
-# CRF is launched from src/app.py; this package installs dependency metadata only.
+# Start-FlexControl.ps1 invokes src/app.py; this package installs dependency metadata only.
 [tool.setuptools]
 packages = []

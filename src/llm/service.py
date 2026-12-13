@@ -11,6 +11,8 @@ import threading
 import time
 import traceback
 
+from utilities.runtime.events import record_event
+
 from .mapping import task_for
 from .fast_stop import has_stop_word
 
@@ -80,6 +82,10 @@ def describe_event(event):
 class LLMService:
     def __init__(self, server, config=DEFAULT_CONFIG, device=None, factory=None):
         self.server, self.config, self.device = server, Path(config), device
+        self.coordinator = getattr(server, 'coordinator', None)
+        if self.coordinator is None:
+            from utilities.runtime.tasks import TaskCoordinator
+            self.coordinator = TaskCoordinator(server)
         self.factory = factory
         self._lock = threading.RLock()
         self._events = deque(maxlen=512)
@@ -155,7 +161,7 @@ class LLMService:
             self._events.append(row)
         if archive is not None:
             archive(row)
-        self.server.recorder.event('llm', row)
+        record_event(self.server.recorder, 'llm', row)
         if diagnostic:
             log.log({'error': logging.ERROR, 'warning': logging.WARNING}.get(level, logging.INFO),
                     '[%s] %s', event['type'], diagnostic)
@@ -304,7 +310,7 @@ class LLMService:
             received = time.monotonic()
             if audio_samples == 0:
                 audio_origin = received - samples / 16000
-            self.server.recorder.event('microphone_audio', {
+            record_event(self.server.recorder, 'microphone_audio', {
                 'stream_id': self._stream_id, 'sample_start': audio_samples,
                 'sample_count': samples, 'sample_rate': 16000, 'channels': 1,
                 'sample_width_bytes': 2, 'encoding': 'pcm_s16le',
@@ -451,58 +457,25 @@ class LLMService:
                     await asyncio.gather(*jobs, return_exceptions=True)
 
     async def _dispatch(self, event, generation, expected_revision=None, *, archive=None):
-        from runtime.tasks import TaskCoordinator
-        from scope.yolo import CATEGORIES
-        def current_categories():
-            return getattr(self.server.camera, 'categories', lambda: CATEGORIES)()
         try:
             task_id = task_for(event['slots'])
-            camera_selection = None
-            def valid():
-                # Once accepted while LISTEN was on, Stop must finish even if
-                # another Stop or a gate toggle changes the generation.
-                if task_id == 0:
-                    return not self._closed
-                if not (self._desired and not self._closed and generation == self._generation):
-                    return False
-                if camera_selection is not None:
-                    state = self.server.camera.status()
-                    return (state['revision'], state['category']) == camera_selection
-                return True
 
-            def prepare_tracking(revision):
-                camera_revision, category = camera_selection
+            def valid():
+                # An accepted Stop keeps its acknowledgement across LISTEN changes.
+                return not self._closed and (task_id == 0 or (
+                    self._desired and generation == self._generation))
+
+            def waiting(name):
                 self._publish({'type': 'command.waiting', 'segment_id': event.get('segment_id'),
                     'generation': generation,
-                    'message': f'Waiting for a fresh YOLO observation for {current_categories().get(category, "the selected category")}.'})
-                observation = self.server.camera.wait_for_observation(camera_revision, category,
-                    cancelled=lambda: not valid() or self.server.stopping or
-                        self.server.tasks.snapshot()['revision'] != revision)
-                return observation is not None
+                    'message': f'Waiting for a fresh YOLO observation for {name}.'})
 
             def dispatch():
-                nonlocal camera_selection
-                with self.server.node.control_lock:
-                    if not valid():
-                        return {'ok': False, 'error': 'Voice command expired after a control change.'}, 409
-                    if task_id and expected_revision is not None and self.server.tasks.snapshot()['revision'] != expected_revision:
-                        return {'ok': False, 'error': 'Task changed after the voice command started.'}, 409
-                    target = event['slots']['T']
-                    if task_id == 16 and target != 'none':
-                        category = next((k for k, name in current_categories().items()
-                                         if name.casefold() == target.casefold()), None)
-                        if category is None:
-                            raise ValueError(f'The current detector cannot track {target!r}.')
-                        if self.server.tasks.snapshot()['id'] != 0:
-                            raise ValueError('Interrupt the current task before changing the tracking target.')
-                        state = self.server.camera.select_category(category)
-                        camera_selection = (state['revision'], state['category'])
-                    elif task_id == 16:
-                        state = self.server.camera.status()
-                        camera_selection = (state['revision'], state['category'])
-                return TaskCoordinator(self.server).select(task_id, valid=valid,
+                target = event['slots'].get('T', 'none')
+                return self.coordinator.select(task_id, valid=valid,
                     expected_revision=expected_revision if task_id else None,
-                    prepare=prepare_tracking if task_id == 16 else None)
+                    target=target if task_id == 16 and target != 'none' else None,
+                    on_waiting=waiting if task_id == 16 else None)
 
             operation = asyncio.create_task(asyncio.to_thread(dispatch))
             cancelled = False
@@ -532,8 +505,7 @@ class LLMService:
         revision, self._owned_revision = self._owned_revision, None
         if revision is None:
             return
-        from runtime.tasks import TaskCoordinator
-        await asyncio.to_thread(TaskCoordinator(self.server).select, 0, expected_revision=revision)
+        await asyncio.to_thread(self.coordinator.select, 0, expected_revision=revision)
 
     def close(self):
         with self.server.node.control_lock:

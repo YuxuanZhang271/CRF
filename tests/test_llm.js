@@ -33,7 +33,7 @@ async function render(events, state = {}) {
     createElement: () => new Element(),
   };
   const errors = [];
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/ui/llm.js'), 'utf8'), {
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/utilities/ui/llm.js'), 'utf8'), {
     document, Date, AbortSignal, stopping: false, sessionStopped: true,
     setStatusChip() {}, speechStatus: () => ({label: 'Listening', tone: 'ready'}),
     writeOutput: (...args) => errors.push(args),

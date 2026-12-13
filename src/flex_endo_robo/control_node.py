@@ -8,9 +8,13 @@ import socket
 import threading
 import time
 from concurrent.futures import Future
+from dataclasses import dataclass
 
 import numpy as np
 
+from utilities.constants import (
+    DEFAULT_JOG_SPEED_SCALE, DEFAULT_RCM_LOCAL, DEFAULT_TIP_LOCAL, JOG_SPEED_SCALES,
+)
 from .flex_endo.flex_control import FLEX_KEYS, SPRAY_KEYS, POSITION_TIMEOUT_S, PULL_OUT_BEHIND_RCM_M, PULL_OUT_RETRACT_SPEED_M_S
 from .flex_endo.flex_ipc import DEFAULT_SPEED_DEG_S, MIN_SPEED_DEG_S, POSITION
 from .kinematics import EndoscopeKinematics, rcm_tip_angles
@@ -36,8 +40,13 @@ log = logging.getLogger("ControlNode")
 STATE_TIMEOUT_S = 0.3
 KEY_TIMEOUT_S = 2.0
 MAX_LINE_BYTES = 4096
-DEFAULT_JOG_SPEED_SCALE = 10
-JOG_SPEED_SCALES = (3, 5, DEFAULT_JOG_SPEED_SCALE, 15)
+
+
+@dataclass(frozen=True)
+class ResetReference:
+    depth: float
+    axis: np.ndarray
+    pivot: np.ndarray
 
 
 class ControlNode:
@@ -52,8 +61,8 @@ class ControlNode:
     TELEOP_RESYNC_RAD = SERVO_RESYNC_RAD
 
     def __init__(self, relay_host, relay_port, urdf_path,
-                 rcm_point_local=(0,0,-0.30),
-                 tip_local=(0,0,0.20195),
+                 rcm_point_local=DEFAULT_RCM_LOCAL,
+                 tip_local=DEFAULT_TIP_LOCAL,
                  jog_speed_scale=DEFAULT_JOG_SPEED_SCALE, flex=None):
         if jog_speed_scale not in JOG_SPEED_SCALES:
             choices = ", ".join(map(str, JOG_SPEED_SCALES))
@@ -384,6 +393,108 @@ class ControlNode:
         with self._lock:
             return (self.kin.ready and self._motion_fault is None and self._joint_state_fresh()
                     and not self._freedrive_active and not self._freedrive_transition)
+
+    def require_task_arm(self):
+        if not self._arm_ready():
+            raise ValueError('Task requires fresh UR5 feedback and a ready arm.')
+
+    def capture_reset_reference(self):
+        if (self.arm_mode != 'rcm' or not self.rcm_enabled or self.rcm_ref_axis is None
+                or self.rcm_world_point is None):
+            raise ValueError('Task 12 requires active UR5 RCM; enable RCM before resetting the tip.')
+        axis, _, tip = self.kin.tube_axis_in_base(self.joint_positions)
+        depth = float(np.dot(tip - self.rcm_world_point, axis))
+        if depth <= 1e-6 or not self._rcm_pose_is_valid(self.joint_positions, depth):
+            raise ValueError('Task 12 requires the UR5 tip inside the captured RCM envelope.')
+        return ResetReference(depth, self.rcm_ref_axis.copy(), self.rcm_world_point.copy())
+
+    def _reset_aligned(self, reference):
+        if (self.arm_mode != 'rcm' or not self.rcm_enabled or self.rcm_ref_axis is None
+                or self.rcm_world_point is None
+                or not np.allclose(self.rcm_ref_axis, reference.axis, atol=1e-10, rtol=0.)
+                or not np.allclose(self.rcm_world_point, reference.pivot, atol=1e-10, rtol=0.)):
+            raise ValueError('The captured RCM changed during tip reset.')
+        q = self.joint_positions
+        if not self._rcm_pose_is_valid(q, reference.depth):
+            raise ValueError('RCM pivot or insertion depth changed during tip reset.')
+        axis = self.kin.tube_axis_in_base(q)[0]
+        return float(np.dot(axis, reference.axis)) >= math.cos(math.radians(.35))
+
+    def reset_settled(self, reference):
+        return (self._reset_aligned(reference) and self._arm_moving is False
+                and not self._teleop_servo_active)
+
+    def step_rcm_reset(self, reference):
+        """One constrained reset step inside the control tick's servo accounting."""
+        if not self._arm_ready():
+            raise ValueError('UR5 feedback lost during RCM tip reset.')
+        if self._reset_aligned(reference):
+            if self._teleop_servo_active:
+                self._send_servo_stop()
+            return
+        q = self.joint_positions.copy()
+        seed = self._q_cmd
+        if (seed is None or np.max(np.abs(seed - q)) > self.TELEOP_RESYNC_RAD
+                or not self._rcm_pose_is_valid(seed, reference.depth)):
+            seed = q
+        axis = self.kin.tube_axis_in_base(seed)[0]
+        axis_ref = reference.axis
+        angle = math.acos(float(np.clip(np.dot(axis, axis_ref), -1., 1.)))
+        step = min(math.radians(self.ARM_TILT_VEL_DEG_S),
+                   self.arm_linear_speed_m_s / reference.depth) * self.dt
+        if angle <= step:
+            target_axis = axis_ref
+        else:
+            cross = np.cross(axis, axis_ref)
+            target_axis = self.kin.rotate_about(axis, cross / np.linalg.norm(cross), step)
+        target = self.kin.ik_along_axis(reference.pivot + reference.depth * target_axis,
+                                       target_axis, seed)
+        if target is None or not self._send_servo(target, q, self.dt,
+                validate=lambda joints: self._rcm_pose_is_valid(joints, reference.depth)):
+            raise ValueError('No valid constrained RCM path for the tip reset.')
+
+    def start_model_look(self, image_direction):
+        # Model x/y correspond to tendon down/left, respectively.
+        dx, dy = image_direction
+        direction = np.array((dy, -dx))
+        bend = self._model_bend.copy()
+        along = float(bend @ direction)
+        perpendicular = bend - along * direction
+        target = perpendicular + direction * math.sqrt(max(0., self.flex_max_bend**2 - float(perpendicular @ perpendicular)))
+        self._set_flex_slew_target(curvature=float(np.linalg.norm(target)) / (self.flex_arc_len - FLEX_SEG_LEN),
+                                   steer_yaw=math.atan2(target[1], target[0]))
+        return target
+
+    def model_look_reached(self, target):
+        return float(np.linalg.norm(self._model_bend - target)) <= math.radians(.05)
+
+    def clear_model_slew(self):
+        self._flex_slew_target = None
+
+    def model_slew_complete(self):
+        return self._flex_slew_target is None
+
+    def pause_model_horizon(self):
+        self._model_horizon_paused = True
+
+    def step_model_roll(self, sign, dt):
+        value = self.flex_base_yaw + sign * math.radians(self.flex_model_speed_deg_s) * dt
+        self.flex_base_yaw = float(np.clip(value, -math.pi, math.pi))
+        return abs(self.flex_base_yaw) >= math.pi
+
+    def start_model_reset(self):
+        self._set_flex_slew_target(curvature=0., steer_yaw=0.)
+        self.pause_model_horizon()
+
+    def step_model_reset(self, dt):
+        step = math.radians(self.flex_model_speed_deg_s) * dt
+        self.flex_base_yaw += float(np.clip(-self.flex_base_yaw, -step, step))
+        self.flex_ext_yaw = 0.
+        return float(np.linalg.norm(self._model_bend)) < 1e-5 and abs(self.flex_base_yaw) < 1e-5
+
+    def stop_look_assistance(self, key):
+        self.set_key(key, False)
+        self._send_servo_stop()
 
     def prepare_freedrive(self):
         with self._lock:

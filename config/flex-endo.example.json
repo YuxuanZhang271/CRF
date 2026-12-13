@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "device": "flex-endo",
+  "components": {
+    "flex_endo": true,
+    "llm": true,
+    "scope": true
+  },
+  "mqtt": {
+    "broker_host": "192.168.31.216",
+    "broker_port": 1883,
+    "heartbeat_interval_s": 30
+  },
+  "web": {
+    "host": "127.0.0.1",
+    "port": 8080
+  },
+  "robot": {
+    "ip": "192.168.1.10",
+    "relay_port": 9000,
+    "urdf": "src/flex_endo_robo/ur5_endo_flex.urdf",
+    "rcm_local": [0.0, 0.0, -0.30],
+    "tip_local": [0.0, 0.0, 0.20195],
+    "jog_speed_scale": 10
+  },
+  "flex_driver": {
+    "configuration": "Debug",
+    "feedback": "Planned",
+    "gas_port": "COM4",
+    "water_velocity": 30
+  },
+  "camera": {
+    "index": 0,
+    "width": 1504,
+    "height": 1504,
+    "fps": 30,
+    "fourcc": "MJPG",
+    "intrinsics_path": "calibration/camera_intrinsics.json",
+    "roll_offset_deg": 0.0
+  },
+  "perception": {
+    "model": "models/scope/yolov8n.pt",
+    "surgical_model": "models/scope/gastro28_yolo26m_seg.pt",
+    "temporal_model": "models/scope/YOLO26m_CausalMSTCN_fold0.pt",
+    "stage_tips": "src/scope/stage_tips.json"
+  },
+  "voice": {
+    "settings": "src/llm/settings.json",
+    "microphone": null
+  },
+  "recording": {
+    "directory": "recordings",
+    "segment_seconds": 300,
+    "state_hz": 20
+  }
+}

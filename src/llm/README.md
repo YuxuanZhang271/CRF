@@ -2,6 +2,8 @@
 
 CRF recognizes speech in the background after the app starts. **LISTEN** or `Alt+L` enables voice commands to trigger tasks; it does not start or stop recognition. LISTEN starts off. Turning it off does not stop a task that is already running—use **INTERRUPT** or `I`.
 
+See the [source architecture guide](../README.md) for how the voice service fits into the app.
+
 With LISTEN on, three independent paths request Task 0:
 
 1. **Audio:** the CPU Zipformer detector recognizes “stop” or “停” directly from microphone audio, without waiting for ASR or the LLM.
@@ -14,11 +16,11 @@ The LLM panel gives each Stop detection its own **Audio**, **Text**, or **LLM** 
 
 ## Prepare voice models
 
-From the repository root, activate the Conda environment prepared using [the project setup instructions](../../README.md#1-create-the-environment). Python dependencies are declared in the root `pyproject.toml` and the vendored SDK's own `pyproject.toml`:
+From the repository root, activate the `crf` Conda environment. Python dependencies are declared in the root `pyproject.toml` and the vendored SDK's own `pyproject.toml`:
 
 ```powershell
 conda activate crf
-python src/tools/prepare_models.py --skip-scope
+python src/utilities/tools/prepare_models.py --skip-scope
 ```
 
 This downloads the configured ASR, language, VAD, and command models, plus optional clarification-speech models, into `models/llm/`. The default release uses V25 compact LoRA ASR, the calibrated step 336 command model, and the CPU `timing-blend-25` Stop detector. Allow about 12 GB for the complete model setup. Prepare models before starting the app; model downloads are not needed during normal operation.
@@ -43,20 +45,14 @@ CRF saves voice archives by default whenever the microphone recognition service 
 
 Set `recording.enabled` to `false` in the selected voice settings and restart CRF to disable the independent WAV. `recording.events` controls the event file. Dashboard **RECORD** controls the separate synchronized camera, state, and audio recording under `recordings/`.
 
-Use `--llm-config PATH` to select another SDK configuration and `--microphone NAME` to select an input device by name. Otherwise, CRF uses the server PC's system microphone. Camera-only mode also starts the voice service.
+ASR+LLM runs locally on the flex-endo PC. Its settings file and optional microphone name come from `config/flex-endo.local.json` (or the example profile); an unset microphone uses the system default. The standard launcher starts the service by default; pass `-NoLLM` to disable it. `-NoFlexEndo` leaves camera and voice available without connecting either robot, while `-NoSCOPE` disables vision inference but keeps camera preview and voice operation.
 
 ## Troubleshooting
 
-- If models are missing, run `python src/tools/prepare_models.py --skip-scope` again, then restart CRF.
+- If models are missing, run `python src/utilities/tools/prepare_models.py --skip-scope` again, then restart CRF.
 - If the microphone is unavailable or the transcript is empty, check the selected input device and the operating system's microphone permission.
 - If a voice command is rejected, read the transcript and task result in the LLM panel. Check device readiness and the requirements for that task.
 - Voice commands use the same task and target requirements as the dashboard. Tracking a surgical category requires Full perception mode; tracking a Test-mode object requires Test mode.
-
-## Source layout
-
-`service.py` integrates the vendored SDK with CRF; `mapping.py` and `fast_stop.py` handle task vocabulary and transcript Stop matching. `settings.json` selects the current voice models. Downloaded checkpoints live under `models/llm/`, outside the source tree.
-
-The vendored SDK keeps its [API and integration documentation](streamingcommand_sdk/docs/API.md) in `streamingcommand_sdk/docs/` and runnable samples in `streamingcommand_sdk/examples/`. See [CRF integration](streamingcommand_sdk/CRF_INTEGRATION.md) for local extensions and upstream provenance.
 
 ## Source layout
 

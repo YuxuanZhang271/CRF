@@ -2,36 +2,39 @@
 
 ## Start here
 
-- Read [README.md](README.md) for the system, setup, launch modes, operation, shortcuts, and tasks.
+- Read [README.md](README.md) for the supported launcher, recording, and task overview.
+- Read [src/README.md](src/README.md) for source architecture and the component guides.
 - For voice work, also read [src/llm/README.md](src/llm/README.md) and the relevant vendored SDK documentation.
 - Use the source-of-truth table and validation guidance below for code and testing details.
-- Keep README focused on helping users configure, run, and operate CRF. Put implementation rationale in this file or relevant code documentation.
-- The shortcut and task references are consolidated into README. Update its corresponding sections when behavior changes.
+- Keep README focused on the supported launcher, recording, and task overview. Put implementation rationale in this file or relevant code documentation.
+- Task references are consolidated into README. Update its task section when behavior changes; do not reintroduce removed setup/configuration/operation/shortcut/troubleshooting sections unless requested.
 
 ## Environment and entry points
 
-- Environment: Conda environment `crf` supplies Python, PyKDL, and PortAudio. The root `pyproject.toml` lists direct Python dependencies installed with pip alongside the local KDL parser and vendored voice SDK; see README for relative-path installation commands and CPU/CUDA wheel selection.
-- Full hardware deployment: Windows, PowerShell, UR5 RTDE, native GTS Flex driver, and DirectShow camera. Ubuntu supports camera-only, arm-only, and recording workflows with Video4Linux2 capture; the native Flex driver and global keyboard hook remain Windows-only.
-- Main launcher: `src/flex_endo_robo/flex_endo/Start-FlexControl.ps1`. App entry: `src/app.py`.
-- Driver solution: `src/flex_endo_robo/flex_endo/FlexEndoscopeDriver.sln`; build Debug or Release **x86** with MSVC v143. Executable output: `build/Win32/<Configuration>/FlexEndoscopeDriver.exe` relative to the solution directory.
-- `Planned` feedback controls physical motors. `Simulated` simulates only Flex; combine it with `-FlexOnly` to omit the UR5 connection. Camera preview still requires a camera.
-- `--camera-only` connects to neither robot device. It still starts the speech service. Speech models are downloaded ahead of time and loaded from cache.
-- `src/recording/server.py` and `src/recording/viewer.py` inspect saved sessions without opening hardware connections.
+- Environment: Conda environment `crf` supplies Python, PyKDL, and PortAudio. The root `pyproject.toml` lists direct Python dependencies installed with pip alongside the local KDL parser and vendored voice SDK.
+- Full hardware deployment: Windows, PowerShell, UR5 RTDE, native GTS Flex driver, and DirectShow camera. The supported user launcher is `src/flex_endo_robo/flex_endo/Start-FlexControl.ps1`; `src/app.py` is its internal web-app backend.
+- Launcher switches: `-NoFlexEndo` disables UR5 and Flex hardware, `-NoLLM` skips ASR+LLM, and `-NoSCOPE` keeps camera preview but disables CV inference.
+- Driver solution: `src/flex_endo_robo/flex_endo/FlexEndoscopeDriver.sln`; the default profile uses Debug **x86**, built with MSVC v143. The profile may select Release. Executable output: `build/Win32/<Configuration>/FlexEndoscopeDriver.exe` relative to the solution directory.
+- The default launcher runs planned feedback on physical hardware. `-NoFlexEndo` skips both UR5 and Flex connections and does not start the native driver; camera preview still requires a camera.
+- With `-NoFlexEndo`, the app connects to neither robot device. Unless disabled with `-NoLLM`, the speech service still starts. Speech models are downloaded ahead of time and loaded from cache.
+- `src/utilities/recording/server.py` and `src/utilities/recording/viewer.py` inspect saved sessions without opening hardware connections.
 
 ## Sources of truth
 
 | Area | Files to inspect |
 | --- | --- |
-| Launch arguments and defaults | `Start-FlexControl.ps1`, `src/app.py` |
+| Launch switches and device settings | `Start-FlexControl.ps1`, `src/utilities/config.py`, `src/utilities/constants.py`, `config/*.example.json`, `src/app.py` |
 | Manual and RCM motion | `src/flex_endo_robo/control_node.py`, `kinematics.py` in the same directory |
 | Flex capabilities and protocol | `src/flex_endo_robo/flex_endo/flex_control.py`, `flex_ipc.py`, native driver headers/source |
-| Task IDs, entry, stopping, completion | `src/runtime/tasks.py` |
-| Shortcuts and focus/release handling | `src/ui/keyboard.js`, `src/runtime/keyboard_listener.py`, `src/ui/dashboard.js` |
+| Task IDs, entry, stopping, completion | `src/utilities/runtime/tasks.py` |
+| Shortcuts and focus/release handling | `src/utilities/ui/keyboard.js`, `src/utilities/runtime/keyboard_listener.py`, `src/utilities/ui/dashboard.js` |
 | Detector categories and camera revisions | `src/scope/yolo.py`, `src/scope/camera.py` |
-| Model checkpoints and preparation | `src/tools/prepare_models.py`, `src/llm/settings.json`, `src/scope/catalog.py`, `src/scope/yolo.py` |
+| Camera capture and intrinsics | `src/scope/capture.py`, `src/scope/intrinsics.py`, `src/scope/calibrate/`, `src/scope/README.md` |
+| Model checkpoints and preparation | `src/utilities/tools/prepare_models.py`, `src/llm/settings.json`, `src/scope/catalog.py`, `src/scope/yolo.py` |
 | Voice dispatch, gating, Stop | `src/llm/service.py`, `mapping.py`, `fast_stop.py` in the same directory |
-| Recording format and replay | `src/runtime/status.py`, `src/recording/viewer.py`, `src/recording/server.py`, `src/ui/recording.*` |
-| Diagnostics | `src/runtime/diagnostics.py` |
+| Recording format and replay | `src/utilities/runtime/status.py`, `src/utilities/recording/viewer.py`, `src/utilities/recording/server.py`, `src/utilities/ui/recording.*` |
+| MQTT protocol and planned dual-PC integration | `communication_protocol.md` |
+| Diagnostics | `src/utilities/runtime/diagnostics.py` |
 
 ## Working conventions
 
@@ -39,6 +42,10 @@
 - Use hardware-free validation for routine code work. Launchers and motion endpoints can operate real devices; use them only within the user's requested hardware workflow.
 - Preserve stop acknowledgements, input lease expiry, calibration/capability checks, RCM validity, and locks during task/Freedrive transitions.
 - Route accepted voice and dashboard tasks through the shared task coordinator. Keep task IDs synchronized with README and voice mappings.
+- The dual-PC architecture in `communication_protocol.md` is a plan, not current runtime behavior: `flex-endo` hosts ASR+LLM, each PC records its own source data, and MQTT carries commands and status rather than raw high-rate media/state. Preserve this distinction until the integration is implemented.
+- Keep the PowerShell launcher as the documented entry point. Its public switches are `-NoFlexEndo`, `-NoLLM`, and `-NoSCOPE`; `src/app.py` remains an internal backend. `-NoSCOPE` must leave camera preview operational while avoiding detector and stage-inference workers; tracking must be rejected when SCOPE is disabled.
+- `-NoLLM` must skip ASR+LLM startup and leave the dashboard's LISTEN control disabled without treating the intentionally disabled service as a runtime failure.
+- Load editable device settings from complete JSON profiles in `config/`; prefer the matching `*.local.json` override when present and keep those local files gitignored. The PowerShell launcher and Python app must resolve the same profile. Keep `src/utilities/constants.py` for shared identifiers and invariant choices, not per-machine addresses or ports; preserve motion safety bounds in code.
 - LISTEN gates task triggering, not recognition. Disabling LISTEN leaves active tasks running; fast spoken Stop also requires LISTEN to be on.
 - Voice Stop has three independent paths: CPU acoustic detection, streaming transcript matching, and resolved LLM Stop. All pass through the shared coordinator and invalidate pending voice dispatch generations. Acoustic Stop may precede ASR segment creation; honor its interrupted segment cutoff and the current LISTEN gate. Text/LLM results remain bound to their utterance's LISTEN generation. Once accepted, a Stop must finish its acknowledgement even if LISTEN is subsequently disabled.
 - Preserve CB3 Freedrive's `teachMode()` / `endTeachMode()` compatibility calls unless the supported controller requirements change.
