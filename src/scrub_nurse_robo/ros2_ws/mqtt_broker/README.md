@@ -1,0 +1,60 @@
+# 双机械臂 MQTT Broker
+
+Broker 用 Python 3 启动 Mosquitto，支持 MQTT 5.0 和 3.1.1。外部语音模型和两台机械臂连接同一个地址，JSON 沿用[通信协议](../communication_protocol.md)。
+
+## 单独启动
+
+在项目根目录启动 Broker。同机联调默认监听 `127.0.0.1:1883`，按 Ctrl+C 停止。
+
+```bash
+python3 mqtt_broker/broker.py
+```
+
+三端分布在不同主机时，将下面的示例 IP 换成三端都能访问的 Broker 主机内网或 VPN 地址。
+
+```bash
+python3 mqtt_broker/broker.py --bind 192.168.1.20 --port 1883
+```
+
+免账号模式下，能连到 Broker 端口的客户端均可收发协议报文。
+
+脚本使用 Paho MQTT 和 Mosquitto，后者可来自系统或目录内的 `.runtime/`。在其他 Ubuntu 主机上可用 `sudo apt install mosquitto python3-paho-mqtt` 安装依赖。
+
+## 三端连接
+
+三端填写同一 Broker 的地址和端口，认证方式选匿名，用户名和密码留空。各端使用各自的客户端 ID，也可由客户端自动生成。
+
+| 客户端 | 按协议发布 | 按协议订阅 |
+|---|---|---|
+| 外部语音模型 | 两台臂的 `command`、`query` | 两台臂的 `response` |
+| scrub-nurse | 本机的 `response` | 本机的 `command`、`query` |
+| 机械臂 2 | 本机的 `response` | 本机的 `command`、`query` |
+
+Topic 形如 `/device/{Device}/v1/command`。指令、查询和回包使用 QoS 1，发布时设 `retain=false`。外部语音模型按回包里的 `Device` 和 `requestId` 匹配任务。
+
+三端各自向 `/device/{Device}/v1/heartbeat` 发布心跳，格式见[三端心跳](../communication_protocol.md#三端心跳)。`scrub-nurse` 的 MQTT 网关自动发送，外部语音模型和机械臂 2 在各自的 MQTT 客户端接入。Broker 在后台判定在线状态，并在终端记录状态变化。
+
+如果 Broker 监听 `127.0.0.1`，在另一个终端启动本机 ROS 2 网关。
+
+```bash
+source install/setup.bash
+ros2 launch sn_bringup full_system.launch.py mqtt_host:=127.0.0.1 mqtt_port:=1883
+```
+
+如果之前的网关终端加载过账号文件，先执行 `unset SN_MQTT_USERNAME SN_MQTT_PASSWORD`。Broker 监听内网 IP 时，将 `mqtt_host` 换成该 IP。需要 TLS 时可给启动脚本传入 `--tls-cert` 和 `--tls-key`，两台臂和语音模型按相同的 TLS 端口连接。
+
+## Broker 控制台
+
+启动本机 Broker 后，在另一个终端运行控制台，并在本机浏览器打开 `http://127.0.0.1:8080/`。控制台启动时读取 Broker 生成的 `.state/mosquitto.conf`，自动使用其中的 MQTT 监听地址和端口。没有配置文件时默认连接 `127.0.0.1:1883`。
+
+```bash
+python3 mqtt_broker/console.py
+```
+
+连接其他 Broker 时使用 `--mqtt-host` 和 `--mqtt-port`。本机 Broker 自定义了运行目录时，两边传入相同的 `--state-dir`。网页端口可用 `--http-port` 修改。TLS 连接使用 `--mqtt-tls`，自签发 CA 可通过 `--ca-file` 指定。
+
+页面顶部显示三端在线状态和最近心跳时间。Broker 状态数据中断时显示「状态未知」。通信记录保留最近 300 条报文，可筛选「心跳」并查看原始 JSON。手动下发使用与外部语音模型相同的协议，每次生成新的 `requestId`，并根据机械臂的回包更新状态。
+
+机械臂 1 的「递送＋器械」按两条独立请求执行。控制台收到匹配的抓取成功及执行器回执后才发送递送。独立 STOP 按钮始终指向机械臂 1。请根据停稳确认判断结果，断线、等待回包或「待核实」都不能说明已停稳。
+
+最新上报区显示关节反馈、夹爪、器械数量与手部定位。控制台把关节历史采样限制为每秒一条，完整实时流见[通信协议](../communication_protocol.md)。使用本项目脚本启动的新 Broker 会复制最新 ACL，运行中的旧实例需在维护窗口更新。

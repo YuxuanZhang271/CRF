@@ -8,7 +8,9 @@ Use the complete `config/flex-endo.local.json` profile on Windows or the [exampl
 
 Windows needs `paho-mqtt>=2.1,<3` and Mosquitto. The broker searches PATH, the ignored `.runtime/` directory with the distribution's DLLs and notices, then Program Files. The ignored `.state/` directory holds the lock, generated settings and password hashes.
 
-Use a trusted isolated LAN or protected VPN. The listener uses TCP without TLS. The controller gets a per-session password. The [ACL](acl.conf) restricts the gateway to command and query reads plus response and heartbeat writes. Only loopback permits an anonymous gateway by default.
+Use a trusted isolated LAN or protected VPN. The listener uses TCP without TLS. The controller gets a per-session password. The [ACL](acl.conf) lets the gateway read commands and queries and publish responses, heartbeats and telemetry. Only loopback permits an anonymous gateway by default.
+
+The gateway can publish to `/device/scrub-nurse/v1/telemetry/state` and `/device/scrub-nurse/v1/telemetry/perception`. Only the controller has read access to those topics. The Windows dashboard currently subscribes to heartbeats and responses. See the [Ubuntu protocol](../../scrub_nurse_robo/ros2_ws/communication_protocol.md) for payloads and the [standalone console](../../scrub_nurse_robo/ros2_ws/mqtt_broker/README.md) for independent testing. The standalone broker uses a separate anonymous configuration. Keep the Windows ACL and credentials for the managed broker.
 
 The original gateway accepts `mqtt_host` and `mqtt_port` ROS parameters. Its LAN credentials are `SN_MQTT_USERNAME=scrub-nurse` and `SN_MQTT_PASSWORD`. Match the password to the Windows environment variable or the value of the locally generated `config/scrub-nurse.mqtt.secret`. Keep credentials private. The supplied gateway does not read the Windows JSON profiles or pairing file.
 

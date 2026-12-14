@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>双机械臂通信控制台</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/console.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="bar-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+        <h1>双机械臂通信控制台</h1>
+      </div>
+      <div class="connection">
+        <code id="broker-address">—</code>
+        <span class="connection-status" id="broker-status" role="status">正在连接 Broker</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="main">
+    <section class="participants" aria-label="通信端">
+      <article class="participant">
+        <div class="peer-icon voice-icon" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+        <div class="peer-text"><h2>外部语音模型</h2><code>voice-host</code></div>
+        <div class="peer-state" id="presence-voice-host">
+          <span class="peer-status" role="status">状态未知</span>
+          <span class="last-heartbeat" hidden></span>
+        </div>
+      </article>
+      <article class="participant">
+        <div class="peer-icon arm-icon" aria-hidden="true"><i></i><i></i></div>
+        <div class="peer-text"><h2>机械臂 1</h2><code>scrub-nurse</code></div>
+        <div class="peer-state" id="presence-scrub-nurse">
+          <span class="peer-status" role="status">状态未知</span>
+          <span class="last-heartbeat" hidden></span>
+        </div>
+      </article>
+      <article class="participant">
+        <div class="peer-icon arm-icon arm-two" aria-hidden="true"><i></i><i></i></div>
+        <div class="peer-text"><h2>机械臂 2</h2><code>arm-02</code></div>
+        <div class="peer-state" id="presence-arm-02">
+          <span class="peer-status" role="status">状态未知</span>
+          <span class="last-heartbeat" hidden></span>
+        </div>
+      </article>
+    </section>
+
+    <div class="workspace">
+      <section class="panel traffic" aria-labelledby="traffic-title">
+        <div class="panel-heading">
+          <h2 id="traffic-title">通信记录</h2>
+          <span class="count" id="message-count">0 条报文</span>
+        </div>
+        <div class="filters">
+          <label class="visually-hidden" for="filter-device">筛选设备</label>
+          <select id="filter-device">
+            <option value="">全部设备</option>
+            <option value="voice-host">外部语音模型</option>
+            <option value="scrub-nurse">机械臂 1</option>
+            <option value="arm-02">机械臂 2</option>
+          </select>
+          <label class="visually-hidden" for="filter-channel">筛选报文类型</label>
+          <select id="filter-channel">
+            <option value="">全部报文</option>
+            <option value="command">下发指令</option>
+            <option value="query">任务查询</option>
+            <option value="response">设备回包</option>
+            <option value="telemetry">状态与感知</option>
+              <option value="heartbeat">心跳</option>
+          </select>
+          <label class="visually-hidden" for="filter-search">搜索报文</label>
+          <input id="filter-search" type="search" placeholder="搜索动作、器械、Topic 或请求 ID">
+        </div>
+        <div class="table-frame">
+          <table role="table" aria-label="MQTT 通信记录">
+            <colgroup>
+              <col class="time-column">
+              <col>
+              <col class="action-column">
+              <col class="request-column">
+              <col class="details-column">
+            </colgroup>
+            <thead><tr>
+              <th scope="col">时间</th><th scope="col">方向 / Topic</th>
+              <th scope="col">报文 / 动作</th><th scope="col">请求 ID</th><th scope="col"><span class="visually-hidden">详情</span></th>
+            </tr></thead>
+            <tbody id="messages" role="rowgroup"></tbody>
+          </table>
+          <div class="empty" id="empty"><p>等待 MQTT 报文</p></div>
+        </div>
+      </section>
+
+      <aside class="panel manual" aria-labelledby="manual-title">
+        <div class="panel-heading">
+          <h2 id="manual-title">手动下发</h2>
+          <code class="qos">QoS 1</code>
+        </div>
+        <form id="command-form">
+          <div class="field">
+            <label for="device">目标机械臂</label>
+            <select id="device">
+              <option value="scrub-nurse">机械臂 1 · scrub-nurse</option>
+              <option value="arm-02">机械臂 2 · arm-02</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="action">动作</label>
+            <select id="action" required><option value="">选择动作</option></select>
+          </div>
+          <div class="field" id="target-field" hidden>
+            <label for="target">器械</label>
+            <select id="target"><option value="">选择器械</option></select>
+          </div>
+          <div class="topic-preview">
+            <span>发送 Topic</span>
+            <code id="command-topic">/device/scrub-nurse/v1/command</code>
+          </div>
+          <button class="primary" type="submit" id="send" disabled>下发指令 <span aria-hidden="true">→</span></button>
+          <button class="primary halt" type="button" id="stop">■ 停止机械臂 1 · STOP</button>
+          <p class="form-notice" id="chain" role="status" hidden></p>
+          <p class="form-notice" id="form-notice" role="status" hidden></p>
+        </form>
+        <section class="latest" id="latest" aria-labelledby="latest-title" hidden>
+          <div class="latest-heading">
+            <h3 id="latest-title">最近下发</h3>
+            <span id="latest-state" class="badge pending" role="status">等待回包</span>
+          </div>
+          <p id="latest-action"></p>
+          <code id="latest-id"></code>
+        </section>
+        <section class="latest" aria-live="off">
+          <h3>机械臂 1 · 最新上报</h3>
+          <p id="robot-state">关节反馈 · 等待</p>
+          <p id="gripper-state">夹爪 · 等待抓取</p>
+          <p id="instrument-state">器械 · 等待抓取</p>
+          <p id="hand-state">右手 · 等待递送</p>
+        </section>
+      </aside>
+    </div>
+  </main>
+
+  <dialog id="packet-dialog" aria-labelledby="packet-title">
+    <div class="dialog-heading">
+      <div><h2 id="packet-title">报文详情</h2><code id="packet-topic"></code></div>
+      <form method="dialog"><button class="close" aria-label="关闭报文详情">×</button></form>
+    </div>
+    <pre id="packet-json"></pre>
+    <div class="dialog-actions">
+      <button type="button" class="secondary" id="copy-packet">复制报文</button>
+      <span id="copy-notice" role="status"></span>
+    </div>
+  </dialog>
+</body>
+</html>
