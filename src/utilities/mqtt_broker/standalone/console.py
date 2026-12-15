@@ -18,12 +18,17 @@ from paho.mqtt.packettypes import PacketTypes
 from paho.mqtt.properties import Properties
 
 if __package__:
-    from ..protocol import confirmed_stop, unique_object
+    from ...scrub_stream.discovery import TOPIC as ENDPOINT
+    from ...scrub_stream.receiver import Receiver
+    from ..protocol import MAX_PACKET_BYTES, confirmed_stop, unique_object
     from .presence import HEARTBEAT_TOPICS, PEERS, PRESENCE_TOPIC
 else:
     from presence import HEARTBEAT_TOPICS, PEERS, PRESENCE_TOPIC
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from protocol import confirmed_stop, unique_object
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    from utilities.scrub_stream.discovery import TOPIC as ENDPOINT
+    from utilities.scrub_stream.receiver import Receiver
+    from protocol import MAX_PACKET_BYTES, confirmed_stop, unique_object
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_MQTT_ADDRESS = ('127.0.0.1', 1883)
@@ -42,17 +47,9 @@ TOPICS = {
     f'/device/{device}/v1/{channel}': (device, channel)
     for device in ACTIONS for channel in ('command', 'query', 'response')
 }
-STREAMS = {'state': ('robot.state', 'robot.gripper'),
-           'perception': ('perception.hand', 'perception.instrument')}
 TOPICS.update({topic: (peer, 'heartbeat') for topic, peer in HEARTBEAT_TOPICS.items()})
-for group in STREAMS:
-    TOPICS[f'/device/scrub-nurse/v1/telemetry/{group}'] = ('scrub-nurse', 'telemetry')
-SUBSCRIPTIONS = [
-    (topic, 0 if channel == 'heartbeat' else 1)
-    for topic, (_, channel) in TOPICS.items() if channel != 'telemetry'
-] + [(PRESENCE_TOPIC, 0)]
-CONTROL_COUNT = len(SUBSCRIPTIONS)
-SUBSCRIPTIONS.extend((topic, 1) for topic, (_, channel) in TOPICS.items() if channel == 'telemetry')
+SUBSCRIPTIONS = [(topic, 0 if channel == 'heartbeat' else 1)
+                 for topic, (_, channel) in TOPICS.items()] + [(PRESENCE_TOPIC, 0), (ENDPOINT, 0)]
 PRESENCE_MAX_AGE_SECONDS = 5
 ASSETS = {
     '/': ('index.html', 'text/html'),
@@ -100,8 +97,8 @@ class Console:
         self.lock = Lock()
         self.stop_request = None
         self.chain = None
-        self.samples = {}
-        self.last_joint = None
+        self.streams = Receiver(getattr(args, 'stream_host', None), getattr(args, 'stream_port', None),
+                                images=False)
         self.connected = False
         self.connection_message = '正在连接 Broker'
         self.entries = deque(maxlen=300)
@@ -132,8 +129,6 @@ class Console:
             self.connected, self.connection_message = connected, message
             if not connected:
                 self.presence_received = None
-                self.samples.clear()
-                self.last_joint = None
                 self.abort_chain('连接中断，已取消自动衔接')
 
     def on_connect(self, client, userdata, flags, reason, properties=None):
@@ -150,18 +145,18 @@ class Console:
         self.set_connection(False, 'Broker 已断开，正在重连')
 
     def on_subscribe(self, client, userdata, mid, codes, properties=None):
-        # Older brokers can deny telemetry without disabling the command console.
-        granted = [code == qos for code, (_, qos) in zip(codes, SUBSCRIPTIONS)]
-        ready = len(codes) == len(SUBSCRIPTIONS) and all(granted[:CONTROL_COUNT])
-        if not ready:
-            self.set_connection(False, 'Broker 未授予所需的 Topic 订阅')
-        else:
-            self.set_connection(True, 'Broker 已连接' if all(granted) else '已连接 · 遥测订阅受限')
+        ready = len(codes) == len(SUBSCRIPTIONS) and all(
+            code == qos for code, (_, qos) in zip(codes[:-1], SUBSCRIPTIONS[:-1]))
+        self.set_connection(ready, 'Broker 已连接' if ready else 'Broker 未授予所需的 Topic 订阅')
 
     def on_socket_open(self, client, userdata, sock):
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 
     def on_message(self, client, userdata, message):
+        if message.topic == ENDPOINT:
+            if not message.retain:
+                self.streams.discover(message.payload)
+            return
         if message.topic == PRESENCE_TOPIC:
             self.update_presence(message)
             return
@@ -170,13 +165,13 @@ class Console:
             return
         device, channel = route
         captured = now_ms()
-        limit = 65536 if channel == 'telemetry' else 16384
+        limit = MAX_PACKET_BYTES
         try:
             if len(message.payload) > limit:
                 raise ValueError('Packet too large')
             raw = message.payload.decode('utf-8')
             packet = json.loads(raw, object_pairs_hook=unique_object)
-            json.dumps(packet, allow_nan=False)
+            json.dumps(packet, ensure_ascii=False, allow_nan=False).encode('utf-8')
         except (ValueError, RecursionError):
             raw = message.payload[:limit].decode('utf-8', errors='replace')
             if len(message.payload) > limit:
@@ -191,23 +186,7 @@ class Console:
         request_id = text(data.get('requestId')) if isinstance(data, dict) else ''
 
         with self.lock:
-            source = device if channel in ('response', 'heartbeat', 'telemetry') else 'voice-host'
-            if channel == 'telemetry':
-                if (message.retain or message.qos != 1 or not isinstance(packet.get('body'), dict)
-                        or type(packet.get('sequenceId')) is not int or not 0 <= packet['sequenceId'] < 2**32
-                        or type(packet.get('timestamp')) is not int or packet['timestamp'] <= 0
-                        or packet.get('Device') != device or packet.get('type') != 'Data'
-                        or not isinstance(data, dict) or type(data.get('schemaVersion')) is not int
-                        or data['schemaVersion'] != 1
-                        or data.get('stream') not in STREAMS[message.topic.rsplit('/', 1)[1]]):
-                    return
-                stream = data['stream']
-                self.samples[stream] = dict(time=captured, body=body)
-                # Keep the command history usable at high joint rates.
-                if stream == 'robot.state':
-                    if self.last_joint is not None and monotonic() - self.last_joint < 1.:
-                        return
-                    self.last_joint = monotonic()
+            source = device if channel in ('response', 'heartbeat') else 'voice-host'
             if device == 'scrub-nurse' and channel == 'command':
                 if body.get('action') == 'stop':
                     self.abort_chain('STOP 已中断组合任务')
@@ -236,8 +215,8 @@ class Console:
                 'id': self.next_entry, 'time': captured, 'topic': message.topic,
                 'device': device, 'channel': channel, 'source': source, 'qos': message.qos,
                 'type': text(packet.get('type')),
-                'action': stream if channel == 'telemetry' else text(body.get('action')), 'target': target,
-                'state': '' if channel == 'telemetry' else text(body.get('state')), 'code': text(body.get('code')),
+                'action': text(body.get('action')), 'target': target,
+                'state': text(body.get('state')), 'code': text(body.get('code')),
                 'eventSeq': body.get('eventSeq') if type(body.get('eventSeq')) is int else None,
                 'requestId': request_id, 'raw': raw,
             })
@@ -318,7 +297,7 @@ class Console:
             fresh = (self.connected and self.presence_received is not None
                      and monotonic() - self.presence_received < PRESENCE_MAX_AGE_SECONDS)
             return {
-                'chain': dict(self.chain) if self.chain else None, 'samples': dict(self.samples),
+                'chain': dict(self.chain) if self.chain else None, 'samples': self.streams.snapshot()['telemetry'],
                 'stopPending': self.stop_request is not None,
                 'broker': {'connected': self.connected, 'message': self.connection_message, 'address': self.endpoint},
                 'presence': self.presence if fresh else None, 'total': self.next_entry - 1,
@@ -471,9 +450,13 @@ def main():
         args.mqtt_port = default_port
     if not 1 <= args.http_port <= 65535 or not 1 <= args.mqtt_port <= 65535:
         parser.error('端口须在 1 至 65535 之间')
+    from utilities.config import load_flex_endo_settings
+    settings = load_flex_endo_settings()
+    args.stream_host, args.stream_port = settings.stream_host, settings.stream_port
     console = Console(args)
     with ThreadingHTTPServer(('127.0.0.1', args.http_port), Handler) as server:
         server.console = console
+        console.streams.start()
         console.client.loop_start()
         print(f'Broker 控制台已启动 · http://127.0.0.1:{args.http_port}/', flush=True)
         print(f'MQTT Broker · {console.endpoint}', flush=True)
@@ -482,6 +465,7 @@ def main():
         except KeyboardInterrupt:
             pass
         finally:
+            console.streams.close()
             console.client.disconnect()
             console.client.loop_stop()
 

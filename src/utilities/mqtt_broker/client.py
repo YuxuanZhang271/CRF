@@ -4,6 +4,7 @@ import json
 from threading import Event, Thread
 import time
 
+from ..scrub_stream.discovery import TOPIC as ENDPOINT
 from .broker import broker
 from .session import HEARTBEAT, RESPONSE, TTL_MS, RemoteTasks, parse_message
 
@@ -12,6 +13,7 @@ class ScrubNurse(RemoteTasks):
     def __init__(self, host, port, interval, *, state_dir=None, allow_anonymous=None):
         super().__init__(interval)
         self.address = host, port
+        self.streams = None
         self.options = {'allow_anonymous': allow_anonymous}
         if state_dir is not None:
             self.options['state_dir'] = state_dir
@@ -61,17 +63,21 @@ class ScrubNurse(RemoteTasks):
                 raise RuntimeError(f'Broker rejected connection: {reason}')
             options = mqtt.SubscribeOptions(qos=0, retainHandling=2, retainAsPublished=True)
             replies = mqtt.SubscribeOptions(qos=1, retainHandling=2, retainAsPublished=True)
-            rc, _ = client.subscribe([(HEARTBEAT, options), (RESPONSE, replies)])
+            rc, _ = client.subscribe([(HEARTBEAT, options), (RESPONSE, replies), (ENDPOINT, options)])
             if rc != mqtt.MQTT_ERR_SUCCESS:
                 raise RuntimeError('Could not subscribe to the gateway.')
 
         def subscribed(client, userdata, mid, codes, props):
-            if len(codes) != 2 or codes[0] != 0 or codes[1] != 1:
+            if len(codes) < 2 or codes[0] != 0 or codes[1] != 1:
                 raise RuntimeError('Gateway subscriptions denied.')
             self.link('Waiting')
 
         def received(client, userdata, message):
             if message.retain or (message.topic == HEARTBEAT and len(message.payload) > 1024):
+                return
+            if message.topic == ENDPOINT:
+                if self.streams is not None:
+                    self.streams.discover(message.payload)
                 return
             packet = parse_message(message.payload)
             if not packet:

@@ -10,7 +10,7 @@ Use the complete `config/flex-endo.local.json` profile on Windows or the [exampl
 
 Windows needs `paho-mqtt>=2.1,<3` and Mosquitto. The broker searches PATH, the ignored `.runtime/` directory with the distribution's DLLs and notices, then Program Files. The ignored `.state/` directory holds the lock, generated settings and password hashes.
 
-Use a trusted isolated LAN or protected VPN. The listener uses TCP without TLS. The controller gets a per-session password. The [ACL](acl.conf) restricts the gateway to command and query reads plus response and heartbeat writes. The example profile sets `mqtt.allow_anonymous` to `false`. Older profiles without this field allow anonymous access only on loopback when no gateway password is set.
+Use a trusted isolated LAN or protected VPN. The listener uses TCP without TLS. The controller gets a per-session password. The [ACL](acl.conf) restricts the gateway to command and query reads plus response, heartbeat and signed endpoint announcement writes. The example profile sets `mqtt.allow_anonymous` to `false`. Older profiles without this field allow anonymous access only on loopback when no gateway password is set.
 
 For a gateway without credentials on an isolated test LAN, set `mqtt.allow_anonymous` to `true` in `config/flex-endo.local.json` and restart the integrated app. Leave both MQTT credential variables unset on the anonymous gateway. Anyone who can reach this listener can read commands and queries and send heartbeats and task responses. Anonymous clients cannot publish commands or queries. Both named accounts remain available on the LAN. Set the flag back to `false` and restart to require credentials. This flag has no effect on the separate Voice Only broker.
 
@@ -21,6 +21,10 @@ The original gateway accepts `mqtt_host` and `mqtt_port` ROS parameters. Its LAN
 A successful subscription and a fresh gateway heartbeat unlock remote controls. Heartbeats arrive every 30 seconds by default and expire after three intervals. They provide no arm readiness or standstill feedback. Integrated voice and WebUI requests for remote Reset, Grab and Give share the same reservation, queue and connection. Both modes issue a separate delivery for Give after a matching successful grasp with `ACTUATOR_ACK` or `TOOL_CONFIRMED`. A disconnect or timeout suppresses the follow-up. Recovery queries the original request without repeating motion.
 
 The dashboard shows MQTT latency from command publication to first acceptance, rejection or protocol error for Reset, Grab and Give. Samples expire after 60 seconds. COMM shows the broker subscription separately from gateway heartbeat age. Task duration runs from reservation through the final reply, including both steps of Give. Seq gaps counts skipped event numbers within matched task responses across the session. MQTT status stays outside recording and replay.
+
+## Live telemetry
+
+[WebSocket streams](../scrub_stream/README.md) carry continuous observations and RGB-D media. The brokers allow signed stream discovery events on `/device/scrub-nurse/v1/stream/endpoint`. Neither broker grants telemetry topics. Control and feedback connections can go offline independently. The integrated recorder saves received stream samples and paired camera metadata.
 
 ## Stop
 

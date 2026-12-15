@@ -291,6 +291,43 @@ class CameraCalibration(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     camera.select_undistort(True)
 
+    def test_live_semseg_switch_is_per_stream_and_preserves_correction(self):
+        camera = CameraFeed(calibration_path=self.path)
+        camera._capture_size = (640, 480)
+        camera.select_mode('full')
+        revision = camera.select_undistort(True)['revision']
+        frame = np.full((480, 640, 3), 36, np.uint8)
+        mask = np.zeros(frame.shape[:2], np.uint8)
+        mask[80:300, 40:360] = 1
+        camera._detections = (revision, 10., [], {1: mask})
+        capture = Mock()
+        capture.read.side_effect = [(True, frame), StopIteration]
+        camera.recorder = Mock()
+        camera.recorder.status.return_value = {'active': True}
+        with patch('scope.camera.time.monotonic', return_value=10.), self.assertRaises(StopIteration):
+            camera._capture(capture)
+
+        annotated = next(camera.frames(revision))
+        clean_stream = camera.frames(revision, semseg=False)
+        plain = next(clean_stream)
+        self.assertNotEqual(plain, annotated)
+        expected = camera._intrinsics.apply(frame)
+        camera._intrinsics.draw_grid(expected)
+        self.assertEqual(plain, cv2.imencode('.jpg', expected, [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes())
+        np.testing.assert_array_equal(camera._raw[-1], frame)
+        self.assertEqual(camera.recorder.event.call_args.kwargs['jpeg'], annotated)
+        self.assertEqual(next(camera.frames(revision)), annotated)
+        self.assertEqual(camera.status()['revision'], revision)
+        camera.select_mode('test')
+        self.assertEqual(list(clean_stream), [])
+
+    def test_camera_stream_defaults_to_annotations(self):
+        for query, enabled in [('', True), ('&semseg=0', False), ('&semseg=1', True)]:
+            handler = SimpleNamespace(path='/api/camera/stream?revision=7' + query,
+                                      server=SimpleNamespace(), _stream_camera=Mock())
+            _Handler.do_GET(handler)
+            handler._stream_camera.assert_called_once_with(7, semseg=enabled)
+
     def test_no_scope_recording_round_trip_keeps_raw_separate_from_preview(self):
         camera = CameraFeed(calibration_path=self.path, vision_enabled=False)
         camera._capture_size = (640, 480)

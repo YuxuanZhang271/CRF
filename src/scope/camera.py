@@ -5,6 +5,7 @@ import json
 import threading
 import time
 from contextlib import ExitStack
+from functools import cached_property
 
 import cv2
 
@@ -22,6 +23,32 @@ from .surgical import SurgicalDetector, load_phase
 DETECTION_MAX_AGE_S = 0.5
 
 log = logging.getLogger("ScopeCamera")
+
+
+def _preview_jpeg(frame):
+    ok, encoded = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
+    if not ok:
+        raise OSError("Could not encode the camera frame as JPEG")
+    return encoded.tobytes()
+
+
+class _Preview:
+    """One published frame. Only live viewers hiding masks need the second JPEG."""
+
+    def __init__(self, jpeg, clean_frame, grid):
+        self.jpeg = jpeg
+        self.clean_frame = clean_frame
+        self.grid = grid
+
+    @cached_property
+    def without_semseg(self):
+        if self.clean_frame is None:
+            return self.jpeg
+        preview = self.clean_frame
+        if self.grid is not None:
+            preview = preview.copy()
+            self.grid.draw_grid(preview)
+        return _preview_jpeg(preview)
 
 
 class CameraFeed:
@@ -261,7 +288,7 @@ class CameraFeed:
                 "ready": self._latest is not None, "error": self._error,
                 "detection_error": self._detection_error}
 
-    def frames(self, revision):
+    def frames(self, revision, *, semseg=True):
         previous_id = 0
         while True:
             with self._condition:
@@ -271,8 +298,16 @@ class CameraFeed:
                 if self._closed or self._error or self._revision != revision:
                     return
                 previous_id = self._frame_id
-                jpeg = self._latest
-            yield jpeg
+                preview = self._latest
+            # The optional encode runs on the requesting thread, outside the camera lock.
+            if semseg:
+                yield preview.jpeg
+            else:
+                jpeg = preview.without_semseg
+                with self._condition:
+                    if self._closed or self._error or self._revision != revision:
+                        return
+                yield jpeg
 
     def _run_capture(self):
         try:
@@ -352,9 +387,7 @@ class CameraFeed:
             draw_detections(preview, detections, category, categories=categories_for(mode),
                             colors=colors_for(mode), segmentation=mode == "full",
                             segmentation_masks=segmentation_masks)
-            ok, encoded = cv2.imencode(".jpg", preview, [cv2.IMWRITE_JPEG_QUALITY, 85])
-            if not ok:
-                raise RuntimeError("Could not encode the camera frame as JPEG")
+            jpeg = _preview_jpeg(preview)
             with self._condition:
                 if self._closed or revision != self._revision:
                     continue
@@ -366,8 +399,8 @@ class CameraFeed:
                         self._stream_fps = round(window_frames / (captured_at - window_start), 1)
                         window_start, window_frames = captured_at, 0
                 self._frame_id = frame_id
-                self._latest = encoded.tobytes()
-                jpeg = self._latest
+                self._latest = _Preview(jpeg, frame if mode == "full" else None,
+                                        self._intrinsics if correct else None)
                 self._condition.notify_all()
             if self.recorder is not None:
                 raw_jpeg = None

@@ -119,6 +119,10 @@
             <code id="command-topic">/device/scrub-nurse/v1/command</code>
           </div>
           <button class="primary" type="submit" id="send" disabled>下发指令 <span aria-hidden="true">→</span></button>
+          <p class="form-notice">原版控制器不支持 STOP，请单独核实机械臂状态。</p>
+          <p class="form-notice" id="stop-warning" role="status" hidden>尚未确认停稳，请单独核实机械臂状态。</p>
+          <button class="primary halt" type="button" id="stop">■ 请求停止机械臂 1 · STOP</button>
+          <p class="form-notice" id="chain" role="status" hidden></p>
           <p class="form-notice" id="form-notice" role="status" hidden></p>
         </form>
         <section class="latest" id="latest" aria-labelledby="latest-title" hidden>
@@ -128,6 +132,13 @@
           </div>
           <p id="latest-action"></p>
           <code id="latest-id"></code>
+        </section>
+        <section class="latest" aria-live="off">
+          <h3>机械臂 1 · 最新上报</h3>
+          <p id="robot-state">关节反馈 · 等待</p>
+          <p id="gripper-state">夹爪 · 等待抓取</p>
+          <p id="instrument-state">器械 · 等待抓取</p>
+          <p id="hand-state">右手 · 等待递送</p>
         </section>
       </aside>
     </div>

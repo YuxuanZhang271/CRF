@@ -43,6 +43,8 @@
 
 ## 3. P3 双机通信与集中录制
 
+> 当前传输方案见 [Scrub Nurse WebSocket](src/utilities/scrub_stream/README.md)。MQTT 负责指令、事件、查询和心跳。五条独立 WebSocket 负责实时遥测和图像，Windows 按到达时间录制并保留源时间与配对 ID。下文第 3.3 节中通过 MQTT 发送遥测和分块媒体的原方案已由 WebSocket 取代，离线补传和跨机时钟同步仍为后续工作。
+
 FlexEndo 是 session、Broker 和录制的所有者；Scrub Nurse 发布本机的实时数据和事件。所有数据通过本机 Broker 路由到 FlexEndo subscriber，再进入统一 session。Scrub Nurse 不另建一个互不关联的录制 session。
 
 ### 3.1 系统边界与部署
@@ -173,7 +175,7 @@ FlexEndo 是 session、Broker 和录制的所有者；Scrub Nurse 发布本机�
 
 ### 4.3 现有控制报文约定
 
-当前 v1 Topic、字段、状态、查询和错误语义如下。新 telemetry/media Topic 由第 3.3 节单独定义，不改变现有运动 Command/Query schema。
+当前 v1 Topic、字段、状态、查询和错误语义如下。实时数据由独立 WebSocket 传输，不改变现有运动 Command/Query schema。
 
 - 所有设备 Topic 共用 `/device/scrub-nurse/v1/` 前缀，MQTT 5.0、`retain=false`。`timestamp` 为 Unix 毫秒，`sequenceId` 为 uint32，新增运动命令含唯一 `data.requestId` 和 `ttlMs=5000`。
 - 命令 `body` 为 `action`、`target` 和可省略的空 `params`；MQTT 5 `ResponseTopic`、`CorrelationData` 必须匹配本次请求。仅按设备、request ID、sequence ID、action 及递增 `body.eventSeq` 接受回包。

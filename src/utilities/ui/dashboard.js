@@ -50,6 +50,110 @@ function lockScrub() {
   }
 }
 
+let streamSamples = {};
+const previewKeys = {};
+function streamPreview(channel, frame, status) {
+  const image = document.getElementById('sn-' + channel);
+  const label = document.getElementById('sn-' + channel + '-status');
+  if (!frame) {
+    previewKeys[channel] = null;
+    image.onload = image.onerror = null;
+    image.hidden = true;
+    image.removeAttribute('src');
+    label.textContent = status === 'Connected' ? 'Waiting for frames' : status || 'Stream disabled';
+    return;
+  }
+  if (previewKeys[channel] === frame.timestampNs || !image.complete) return;
+  previewKeys[channel] = frame.timestampNs;
+  image.onload = () => {
+    if (previewKeys[channel] !== frame.timestampNs) return;
+    image.hidden = false;
+    label.textContent = (frame.simulated ? 'SIM · ' : '') + frame.width + '×' + frame.height +
+      ' · #' + frame.sequenceId + (channel === 'depth' ? (frame.aligned === false ? ' · Raw' : ' · Aligned') + ' · 0–2 m' : '');
+  };
+  image.onerror = () => { image.hidden = true; label.textContent = 'Frame unavailable'; };
+  image.src = '/api/scrub-nurse/' + channel + '?stamp=' + frame.timestampNs;
+}
+
+async function pollStreams() {
+  let snapshot = {};
+  try {
+    const response = await fetch('/api/scrub-nurse/streams', {signal: AbortSignal.timeout(1000)});
+    if (response.ok) snapshot = await response.json();
+  } catch { /* Clear expired readings independently of the control poll. */ }
+  streamSamples = snapshot.telemetry || {};
+  renderScrubTelemetry(streamSamples);
+  const channels = snapshot.channels || {};
+  for (const channel of ['rgb', 'depth']) streamPreview(channel, snapshot.frames?.[channel], channels[channel]);
+  const summary = document.getElementById('sn-stream-summary');
+  const simulated = Object.values(streamSamples).some(s => s.data.source.kind === 'simulator');
+  const online = Object.values(channels).filter(value => value === 'Connected').length;
+  summary.textContent = (simulated ? 'SIM · ' : '') + (online + '/5 streams');
+  const details = document.getElementById('sn-stream-details');
+  if (details.open) {
+    const live = (key) => streamSamples[key]?.stale ? null : streamSamples[key]?.body;
+    const grasp = live('perception.grasp');
+    const camera = live('camera.status');
+    const metrics = live('system.performance');
+    const handoff = live('perception.handoff');
+    const scaling = live('robot.status')?.speedScaling;
+    const number = (v, suffix) => Number.isFinite(v) ? v.toFixed(1) + suffix : '—';
+    const values = [
+      ['Camera', number(camera?.fps, ' fps')], ['RGB-D offset', number(camera?.syncMs, ' ms')],
+      ['Replaced pairs', camera?.dropped ?? '—'], ['Encode', number(camera?.encodeMs, ' ms')],
+      ['Inference', number(metrics?.inferenceMs, ' ms')], ['Speed scaling', number(scaling == null ? null : scaling * 100, '%')],
+      ['Last grasp depth', number(grasp?.depthM == null ? null : grasp.depthM * 1000, ' mm')],
+      ['Handoff region', handoff ? (handoff.inRegion ? 'Inside' : 'Outside') : '—']
+    ];
+    document.getElementById('sn-stream-metrics').textContent = values.map(([k,v]) => k + '  ' + v).join('\n');
+    document.getElementById('sn-stream-info').textContent = JSON.stringify(
+      {channels, frames: snapshot.frames, samples: streamSamples}, null, 2);
+  }
+  if (!sessionStopped) setTimeout(pollStreams, online ? 50 : 1000);
+}
+
+function renderScrubTelemetry(samples = {}) {
+  const arm = samples['robot.state'];
+  const grip = samples['robot.gripper'];
+  const tools = samples['perception.instrument'];
+  const hand = samples['perception.hand'];
+  function show(id, value) {
+    const field = document.getElementById('sn-' + id);
+    const label = String(value ?? '—');
+    if (field.textContent !== label) field.textContent = label;
+    field.title = label;
+  }
+  const age = sample => sample ? sample.age_s.toFixed(2) + ' s' : null;
+  const number = (v, unit) => Number.isFinite(v) ? v.toFixed(3) + unit : null;
+  const point = pose => pose.positionM.map(v => v.toFixed(3)).join(', ') + ' m';
+  const status = arm?.stale ? 'STALE' : arm?.body.status;
+  const joints = !arm?.stale && status !== 'NO_FEEDBACK' ? arm?.body : null;
+  const simulated = arm?.data?.source?.kind === 'simulator';
+  show('feedback', simulated ? 'SIM · ' + status : status || 'No telemetry');
+  for (let i = 0; i < 6; i++) {
+    show('pos-' + i, number(joints?.positionRad[i], ' rad'));
+    show('vel-' + i, number(joints?.velocityRadS[i], ' rad/s'));
+  }
+  show('grip', grip?.body.command);
+  show('ack', grip?.body.state);
+  show('grip-age', age(grip));
+  show('age', age(arm));
+  show('tcp', joints?.tcp ? point(joints.tcp) + ' · ' + joints.tcp.frameId : null);
+  show('gaps', arm ? arm.data.source.sourceSequence + ' / ' + arm.gaps : null);
+
+  const counts = tools?.body.counts;
+  show('tools', counts ? Object.entries(counts).map(([name, n]) =>
+    name.replaceAll('_', ' ') + ' × ' + n).join(', ') || 'None' : null);
+  show('detection', tools?.body.status);
+  show('tools-age', age(tools));
+  show('camera', tools?.data.frameId);
+  show('hand', hand?.stale ? 'STALE' : hand ? (hand.body.visible ? 'Visible' : 'Not visible') : null);
+  show('pose', !hand?.stale && hand?.body.visible && hand.body.pose ? point(hand.body.pose) : null);
+  show('phase', hand?.stale ? null : hand?.body.phase);
+  show('hand-age', age(hand));
+  return simulated ? 'Simulation' : status;
+}
+
 function renderScrub(state) {
   scrubState = state;
   const online = state?.connection === 'Online';
@@ -64,7 +168,9 @@ function renderScrub(state) {
   const detail = state?.reason || (online ? `Gateway heartbeat ${state.heartbeat_age_s}s ago` : 'Waiting for Scrub Nurse');
   setStatusChip('comm-status', state?.connection || 'Unavailable', online ? 'ok' : warning ? 'error' : 'warning');
   document.getElementById('comm-status').title = detail;
-  setStatusChip('scrub-arm', online && task?.code === 'NOT_READY' ? 'Not ready' : 'Unknown');
+  const feedback = renderScrubTelemetry(state?.telemetry || streamSamples);
+  setStatusChip('scrub-arm', online && task?.code === 'NOT_READY' ? 'Not ready' : feedback || 'Unknown',
+    feedback && feedback !== 'OK' ? 'warning' : '');
   const motion = online && state.task_busy ? task?.state : null;
   setStatusChip('scrub-motion', motion || '—', motion === 'UNKNOWN' ? 'warning' : motion ? 'active' : '');
   const stop = state?.stop;
@@ -84,7 +190,7 @@ function renderScrub(state) {
   const result = document.getElementById('scrub-result');
   result.dataset.level = '';
   if (!task) {
-    result.textContent = online ? 'Gateway online · Arm feedback unavailable' : detail;
+    result.textContent = online ? 'Gateway online · ' + (feedback || 'Arm feedback unavailable') : detail;
   } else {
     const step = task.index !== 18 ? '' : task.step === 1 ? 'Grab 1/2' : 'Deliver 2/2';
     const outcome = {RELEASED:'Released', ARRIVED_HOLDING:'Still holding',
@@ -1319,6 +1425,7 @@ async function init() {
   renderTaskButtons(cfg.tasks);
   renderCategoryButtons(cfg.categories);
   pollState();
+  pollStreams();
   pollCamera();
 }
 renderMeasurements();

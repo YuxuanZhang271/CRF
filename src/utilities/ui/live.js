@@ -1,9 +1,11 @@
-// Shared camera correction is the only control in this duplicate view.
+// Segmentation visibility is local to this view. Camera correction remains shared.
 (() => {
   const image = document.getElementById('camera-feed');
   const placeholder = document.getElementById('camera-placeholder');
   const status = document.getElementById('live-status');
   const mode = document.getElementById('perception-mode-label');
+  const semseg = document.getElementById('semseg-toggle');
+  let showMasks = true;
   let revision = -1, camera = null, closed = false, timer = null;
   let request = null;
   let systemRequest = null, systemTimer = null, speechSequence = 0;
@@ -53,32 +55,49 @@
     placeholder.textContent = message;
     placeholder.hidden = false;
   }
+  function updateSemseg(state) {
+    const available = state?.scope_enabled !== false && state?.mode === 'full' && state.ready;
+    semseg.disabled = !available;
+    semseg.checked = available && showMasks;
+    semseg.parentElement.title = available ? 'Show segmentation masks and labels in this view only' :
+      state?.scope_enabled === false ? 'SCOPE is disabled' :
+      state && state.mode !== 'full' ? 'Segmentation is available in Full mode' : 'Waiting for camera';
+  }
+  semseg.addEventListener('change', () => {
+    if (semseg.disabled || !camera) return;
+    showMasks = semseg.checked;
+    render(camera);
+  });
+
   function render(state) {
     if (state.revision < revision) return;
     revision = state.revision;
     camera = state;
     renderCameraCorrection(state);
+    updateSemseg(state);
     if (Number.isFinite(state.zoom)) {
       image.style.transform = `scale(${Math.min(2, Math.max(1, state.zoom))})`;
     }
     renderSurgicalStage(state);
     const full = state.mode === 'full';
+    const hideMasks = full && state.scope_enabled !== false && !showMasks;
+    const label = hideMasks ? 'Full · masks off' : full ? 'Full · masks' : 'Test · boxes';
     mode.textContent = state.scope_enabled === false ? 'SCOPE disabled · Preview only' :
-      `${full ? 'Full · masks' : 'Test · boxes'}${state.vision_status === 'loading' ? ' · Loading…' : state.detection_error ? ' · Unavailable' : ''}`;
+      `${label}${state.vision_status === 'loading' ? ' · Loading…' : state.detection_error ? ' · Unavailable' : ''}`;
     if (!state.ready) {
       const message = state.error || 'Waiting for a camera frame…';
       clearImage(message);
       showStatus(message, Boolean(state.error));
       return;
     }
-    const url = `/api/camera/stream?revision=${revision}`;
+    const url = `/api/camera/stream?revision=${revision}${hideMasks ? '&semseg=0' : ''}`;
     if (image.getAttribute('src') !== url) {
       placeholder.textContent = 'Connecting to camera…';
       placeholder.hidden = false;
       image.src = url;
     }
     showStatus(state.scope_enabled === false ? 'Live camera preview · SCOPE disabled' :
-      state.detection_error || 'Live annotated camera', Boolean(state.detection_error));
+      state.detection_error || (hideMasks ? 'Live camera preview' : 'Live annotated camera'), Boolean(state.detection_error));
   }
   image.addEventListener('load', () => { placeholder.hidden = true; });
   image.addEventListener('error', () => {
@@ -100,6 +119,8 @@
       clearImage('Live session disconnected. Reconnecting…');
       showStatus(error.message, true);
       mode.textContent = 'Disconnected';
+      updateSemseg(null);
+      if (camera) renderCameraCorrection(camera, true);
       renderSurgicalStage({mode: camera?.mode, stage: {
         ...camera?.stage, status: 'waiting', top3: [], phase_elapsed_s: null,
         error: 'Live session disconnected. Waiting for fresh stage data…'

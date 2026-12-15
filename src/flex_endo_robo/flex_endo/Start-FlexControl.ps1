@@ -97,6 +97,9 @@ try {
     }
 
     Write-Host "CRF Web UI: http://$($settings.web.host):$webPort"
+    if (!$settings.streaming -or $settings.streaming.enabled) {
+        Write-Host 'Scrub Nurse streaming starts with the dashboard. Check the streams indicator for connection status.'
+    }
     Write-Host 'Use Ctrl+C to stop the session.'
     & $python.Source (Join-Path $repoRoot 'src/app.py') @appOptions
     if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne -1073741510) {

@@ -183,6 +183,13 @@
           <div class="embodiment-title">
             <h2 id="scrub-title"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 21h12M6 21v-3h6v3M7 15l-2-5m6 5 1-4M10 5l6-1 1 4-5 1M10 8a3 3 0 1 1-6 0 3 3 0 0 1 6 0Zm7 0 2 3m-4 4v-3l4-1 3 2-1 3"/></svg>Scrub-Nurse</h2>
           </div>
+          <button type="button" class="mini-button" id="sn-stream-summary" onclick="document.getElementById('sn-stream-details').showModal()">0/5 streams</button>
+          <dialog id="sn-stream-details">
+            <form method="dialog"><button class="mini-button">Close</button></form>
+            <h3>Scrub Nurse · live observations</h3>
+            <pre id="sn-stream-metrics"></pre>
+            <details><summary>Channel status and full samples</summary><pre id="sn-stream-info"></pre></details>
+          </dialog>
           <p id="scrub-stop" role="alert" hidden></p>
         </header>
 
@@ -195,7 +202,8 @@
                   <svg class="feed-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 4h6l2 3h3a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h3zM16 13a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z"/></svg>
                   <strong>RGB frame</strong>
                 </div>
-                <div class="frame-labels frame-bottom"><span>Stream unavailable</span></div>
+                <img class="sn-preview" id="sn-rgb" alt="Scrub Nurse rgb preview" hidden>
+                <div class="frame-labels frame-bottom"><span id="sn-rgb-status">Stream unavailable</span></div>
               </div>
               <div class="sensor-placeholder">
                 <div class="frame-labels"><span>DEPTH</span></div>
@@ -203,7 +211,8 @@
                   <svg class="feed-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>
                   <strong>Depth frame</strong>
                 </div>
-                <div class="frame-labels frame-bottom"><span>Stream unavailable</span></div>
+                <img class="sn-preview" id="sn-depth" alt="Scrub Nurse depth preview" hidden>
+                <div class="frame-labels frame-bottom"><span id="sn-depth-status">Stream unavailable</span></div>
               </div>
             </div>
             <div class="subpanel scrub-task-panel">
@@ -224,40 +233,40 @@
           </section>
           <section class="scrub-readings" aria-label="Scrub Nurse state and perception">
             <div class="subpanel visual-state-panel scrub-state-panel" aria-label="ScrubNurse robot state">
-              <div class="subpanel-heading"><h3>Arm + gripper</h3><small>No telemetry</small></div>
+              <div class="subpanel-heading"><h3>Arm + gripper</h3><small id="sn-feedback">No telemetry</small></div>
               <div class="joint-strip" aria-label="Six arm joints and a separate gripper">
-                <div><strong>J1</strong><span>—</span><small>—</small></div>
-                <div><strong>J2</strong><span>—</span><small>—</small></div>
-                <div><strong>J3</strong><span>—</span><small>—</small></div>
-                <div><strong>J4</strong><span>—</span><small>—</small></div>
-                <div><strong>J5</strong><span>—</span><small>—</small></div>
-                <div><strong>J6</strong><span>—</span><small>—</small></div>
-                <div><strong>Gripper</strong><span>—</span><small>—</small></div>
+                <div><strong>J1</strong><span id="sn-pos-0">—</span><small id="sn-vel-0">—</small></div>
+                <div><strong>J2</strong><span id="sn-pos-1">—</span><small id="sn-vel-1">—</small></div>
+                <div><strong>J3</strong><span id="sn-pos-2">—</span><small id="sn-vel-2">—</small></div>
+                <div><strong>J4</strong><span id="sn-pos-3">—</span><small id="sn-vel-3">—</small></div>
+                <div><strong>J5</strong><span id="sn-pos-4">—</span><small id="sn-vel-4">—</small></div>
+                <div><strong>J6</strong><span id="sn-pos-5">—</span><small id="sn-vel-5">—</small></div>
+                <div><strong>Gripper</strong><span id="sn-grip">—</span><small id="sn-ack">—</small></div>
               </div>
               <dl class="reading-grid compact-grid">
-                <div><dt>Motion</dt><dd>—</dd></div>
-                <div><dt>Sample age</dt><dd>—</dd></div>
-                <div><dt>TCP / frame</dt><dd>—</dd></div>
-                <div><dt>Seq / clock</dt><dd>—</dd></div>
+                <div><dt>Gripper age</dt><dd id="sn-grip-age">—</dd></div>
+                <div><dt>Arm age</dt><dd id="sn-age">—</dd></div>
+                <div><dt>TCP / frame</dt><dd id="sn-tcp">—</dd></div>
+                <div><dt>Arm seq / gaps</dt><dd id="sn-gaps">—</dd></div>
               </dl>
             </div>
             <div class="perception-grid">
               <div class="subpanel">
                 <div class="subpanel-heading"><h3>Instrument perception</h3></div>
                 <dl class="perception-readings">
-                  <div><dt>Instrument</dt><dd>—</dd></div>
-                  <div><dt>OBB</dt><dd>—</dd></div>
-                  <div><dt>Grasp depth</dt><dd>—</dd></div>
-                  <div><dt>Target pose</dt><dd>—</dd></div>
+                  <div><dt>In view</dt><dd id="sn-tools">—</dd></div>
+                  <div><dt>Detection</dt><dd id="sn-detection">—</dd></div>
+                  <div><dt>Frame</dt><dd id="sn-camera">—</dd></div>
+                  <div><dt>Last update</dt><dd id="sn-tools-age">—</dd></div>
                 </dl>
               </div>
               <div class="subpanel">
                 <div class="subpanel-heading"><h3>Human hand / handoff</h3></div>
                 <dl class="perception-readings">
-                  <div><dt>Hand visibility</dt><dd>—</dd></div>
-                  <div><dt>Pose · world</dt><dd>—</dd></div>
-                  <div><dt>Handoff area</dt><dd>—</dd></div>
-                  <div><dt>Inference</dt><dd>—</dd></div>
+                  <div><dt>Right hand</dt><dd id="sn-hand">—</dd></div>
+                  <div><dt>Pose · world</dt><dd id="sn-pose">—</dd></div>
+                  <div><dt>Phase</dt><dd id="sn-phase">—</dd></div>
+                  <div><dt>Last update</dt><dd id="sn-hand-age">—</dd></div>
                 </dl>
               </div>
             </div>

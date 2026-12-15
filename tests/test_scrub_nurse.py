@@ -1,6 +1,9 @@
 """Offline gateway compatibility, including an isolated Mosquitto smoke test."""
 
+from copy import deepcopy
 import json
+from types import SimpleNamespace as NS
+from uuid import uuid4
 from pathlib import Path
 import socket
 import sys
@@ -14,6 +17,8 @@ from queue import Queue
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src'))
 from utilities.mqtt_broker.client import ScrubNurse
+from utilities.scrub_stream.receiver import Receiver
+from utilities.scrub_stream.wire import decode as decode_data
 from utilities.mqtt_broker.broker import mosquitto_runtime
 from utilities.mqtt_broker.session import COMMAND, DEVICE, HEARTBEAT, QUERY, RESPONSE, RemoteTasks, parse_message
 
@@ -45,6 +50,144 @@ def reply(request, state='SUCCEEDED', seq=2, **result):
 
 def grasp(request):
     return reply(request, target='forceps', gripConfirmation='ACTUATOR_ACK')
+
+
+def data_examples():
+    # Keep both subscribers compatible with the published v1 wire examples.
+    spec = ROOT / 'src/scrub_nurse_robo/ros2_ws/communication_protocol.md'
+    packets = {}
+    for block in spec.read_text(encoding='utf-8').split('```json')[1:]:
+        raw = block.split('```')[0]
+        if '"type": "Data"' in raw:
+            packet = json.loads(raw)
+            packets[packet['data']['stream']] = packet
+    return packets
+
+
+class TelemetryTests(unittest.TestCase):
+    def setUp(self):
+        self.now = 0
+        self.remote = Receiver(None, None)
+        self.remote.cache.clock = lambda: self.now
+        self.examples = data_examples()
+        self.state = 'robot'
+        self.perception = 'perception'
+
+    def test_examples_and_freshness_are_independent_of_control(self):
+        self.assertEqual(set(self.examples), {'robot.state', 'robot.gripper',
+                                             'perception.hand', 'perception.instrument'})
+        for stream, packet in self.examples.items():
+            topic = self.state if stream.startswith('robot.') else self.perception
+            self.remote.cache.accept(topic, packet)
+        snapshot = self.remote.snapshot()
+        self.assertEqual(len(snapshot['telemetry']), 4)
+        self.now = .51
+        samples = self.remote.snapshot()['telemetry']
+        self.assertTrue(samples['robot.state']['stale'])
+        self.assertFalse(samples['perception.hand']['stale'])
+        self.now = 3
+        samples = self.remote.snapshot()['telemetry']
+        self.assertIsNone(samples['perception.hand']['body']['pose'])
+        self.assertFalse(samples['robot.gripper']['stale'])
+        self.assertFalse(samples['perception.instrument']['stale'])
+        for channel in ('robot', 'perception'):
+            self.remote.cache.clear(channel)
+        self.assertFalse(self.remote.snapshot()['telemetry'])
+        self.remote.cache.accept(self.state, self.examples['robot.state'])
+        self.assertTrue(self.remote.snapshot()['telemetry'])
+        self.remote.cache.clear('robot')
+        self.assertFalse(self.remote.snapshot()['telemetry'])
+
+    def test_replay_reordering_and_gaps(self):
+        packet = self.examples['robot.state']
+        self.remote.cache.accept(self.state, packet)
+        self.now = 1
+        later = deepcopy(packet)
+        later['data']['source']['sourceSequence'] += 4
+        self.remote.cache.accept(self.state, later)  # Duplicate messageId, even with a new counter.
+        self.assertTrue(self.remote.snapshot()['telemetry']['robot.state']['stale'])
+        later['data']['messageId'] = str(uuid4())
+        self.remote.cache.accept(self.state, later)
+        early = deepcopy(packet)
+        early['data']['messageId'] = str(uuid4())
+        self.remote.cache.accept(self.state, early)
+        snapshot = self.remote.snapshot()
+        self.assertEqual(snapshot['telemetry']['robot.state']['gaps'], 3)
+        self.assertEqual(snapshot['telemetry']['robot.state']['data'], later['data'])
+
+    def test_reject_wrong_topic_schema_and_invalid_body(self):
+        packet = self.examples['robot.state']
+        self.remote.cache.accept(self.perception, packet)
+        for key, value in [('schemaVersion', True), ('messageId', 'bad'), ('stream', []),
+                           ('requestId', 0), ('dropped', -1), ('source', {})]:
+            self.remote.cache.accept(self.state, dict(packet, data=dict(packet['data'], **{key: value})))
+        for key, value in [('jointNames', [None] * 6), ('velocityRadS', [True] * 6),
+                           ('positionRad', [0]), ('tcp', {})]:
+            self.remote.cache.accept(self.state, dict(packet, body=dict(packet['body'], **{key: value})))
+        hand = self.examples['perception.hand']
+        self.remote.cache.accept(self.perception, dict(hand, body=dict(hand['body'], visible=False)))
+        self.assertFalse(self.remote.snapshot()['telemetry'])
+
+    def test_limits_and_console(self):
+        packet = self.examples['robot.state']
+        raw = json.dumps(packet).encode().ljust(65536)
+        self.assertIsNone(parse_message(raw))
+        self.assertEqual(decode_data(raw.decode()), packet)
+        with self.assertRaises(ValueError):
+            decode_data(raw.decode() + ' ')
+        console = offline_console()
+        msg = NS(topic='/device/scrub-nurse/v1/telemetry/state', retain=False, qos=1, payload=raw)
+        console.on_message(None, None, msg)
+        self.assertFalse(console.snapshot(0)['samples'])
+        self.assertTrue(console.streams.receive('robot', raw.decode()))
+        self.assertFalse(console.streams.receive('robot', raw.decode()))
+        self.assertEqual(console.snapshot(0)['samples']['robot.state']['body'], packet['body'])
+        console.set_connection(False, 'offline')
+        self.assertTrue(console.snapshot(0)['samples'])  # Separate transports.
+
+
+def offline_console():
+    from utilities.mqtt_broker.standalone.console import Console
+    console = Console(NS(mqtt_host='127.0.0.1', mqtt_port=1883, mqtt_tls=False))
+    console.connected = True
+    console.client = NS(is_connected=lambda: True, publish=lambda *args, **kwargs: NS(rc=0))
+    return console
+
+
+class ConsoleTests(unittest.TestCase):
+    def test_give_delivers_once_and_never_resumes_after_interruption(self):
+        for case in ('success', 'stop', 'timeout', 'disconnect', 'wrong_tool', 'no_ack',
+                     'FAILED', 'UNKNOWN', 'CANCELED', 'REJECTED'):
+            with self.subTest(case=case):
+                console = offline_console()
+                sent = []
+                console.client.publish = lambda topic, raw, **kw: sent.append(json.loads(raw)) or NS(rc=0)
+                console.submit(dict(device=DEVICE, action='give', target='forceps'))
+                response = grasp(sent[0])
+                body = response['body']
+                if case == 'stop':
+                    console.submit(dict(device=DEVICE, action='stop'))
+                elif case == 'timeout':
+                    console.chain['deadline'] = 0
+                elif case == 'disconnect':
+                    console.set_connection(False, 'offline')
+                    console.set_connection(True, 'online')
+                elif case == 'wrong_tool':
+                    body['result']['target'] = 'clip'
+                elif case == 'no_ack':
+                    body['result'].pop('gripConfirmation')
+                elif case != 'success':
+                    body['state'] = case
+                for reply_packet in (response, grasp(sent[0]), reply(sent[0], seq=3, target='forceps',
+                                                                     gripConfirmation='ACTUATOR_ACK')):
+                    console.on_message(None, None, NS(topic=RESPONSE, retain=False, qos=1,
+                                                     payload=json.dumps(reply_packet).encode()))
+                deliveries = [p for p in sent if p['body']['action'] == 'deliver']
+                self.assertEqual(len(deliveries), int(case == 'success'))
+                if deliveries:
+                    self.assertNotEqual(sent[0]['data']['requestId'], deliveries[0]['data']['requestId'])
+                    self.assertNotEqual(sent[0]['sequenceId'], deliveries[0]['sequenceId'])
+                    self.assertIsNone(deliveries[0]['body']['target'])
 
 
 class RemoteTaskTests(unittest.TestCase):
@@ -449,6 +592,9 @@ class BrokerTests(unittest.TestCase):
                 for topic in (COMMAND, QUERY):
                     peer.publish(topic, b'{}', qos=1)
                     self.assertEqual(acks.get(timeout=3).value, 0x87)  # Not authorized
+                for group in ('state', 'perception'):
+                    peer.publish(f'/device/scrub-nurse/v1/telemetry/{group}', b'{}', qos=1)
+                    self.assertEqual(acks.get(timeout=3).value, 0x87)
                 peer.publish(HEARTBEAT, json.dumps(heartbeat(DEVICE, 0)))
                 wait(lambda s: s['connection'] == 'Online')
                 remote.reserve(18, 'forceps', remote.snapshot()['revision'])

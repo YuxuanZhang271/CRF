@@ -1,51 +1,82 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>CRF Live Surgical View</title>
+  <title>GSP - Live</title>
   <script src="/static/theme.js"></script>
-  <link rel="stylesheet" href="/static/dashboard.css">
+  <link rel="stylesheet" href="/static/platform.css">
   <link rel="stylesheet" href="/static/live.css">
 </head>
-<body class="live-view">
-  <header class="live-header">
-    <h1>Live surgical view</h1>
-    <img class="lab-logo" src="/imgs/ABML_logo.png" alt="Advanced Bio-Medical Robotics Lab">
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+        <path d="M3 12 16 5l13 7" stroke="var(--sky)"/>
+        <path d="m3 17 13-7 13 7-13 7z" stroke="var(--indigo)"/>
+        <path d="m3 22 13 7 13-7" stroke="var(--teal)"/>
+      </svg>
+      <h1>General Surgical Platform</h1>
+    </div>
+    <h2>Live surgical view</h2>
+    <div class="header-controls">
+      <button type="button" class="quiet-button" id="theme-toggle" aria-pressed="false">Light theme</button>
+      <label class="display-switch" title="Segmentation is available in Full mode">
+        <input type="checkbox" role="switch" id="semseg-toggle" aria-controls="camera-feed" disabled>
+        SemSeg
+      </label>
+    </div>
   </header>
-  <main class="live-workspace">
-    <aside class="panel stage-panel live-stage" id="surgical-stage" aria-labelledby="stage-heading" data-inactive="true">
-      <div class="panel-scroll">
-        <details class="card stage-recognition" open>
-          <summary><h2 id="stage-heading" class="scope-subheading">Surgical stage</h2></summary>
-          <div id="stage-content" aria-disabled="true">
-            <p id="stage-status" class="stage-status" role="status">Waiting for camera status…</p>
-            <ul id="stage-rail" class="stage-rail" aria-label="Surgical stages"></ul>
-            <p id="stage-context" class="stage-context">Elapsed / statistical duration (seconds).</p>
-          </div>
-        </details>
-      </div>
+  <main class="viewer-frame live-workspace">
+    <aside class="subpanel" id="surgical-stage" aria-labelledby="stage-heading" data-inactive="true">
+      <details open>
+        <summary id="stage-heading">Surgical stage</summary>
+        <div id="stage-content" aria-disabled="true">
+          <p id="stage-status" role="status">Waiting for camera status…</p>
+          <ul id="stage-rail" class="stage-rail" aria-label="Surgical stages"></ul>
+          <p id="stage-context" class="detail-line">Elapsed / statistical duration (seconds).</p>
+        </div>
+      </details>
     </aside>
-    <section class="panel live-camera" aria-label="Live annotated camera">
+    <section class="scope-preview" aria-label="Live camera">
       <div class="camera-stage">
-        <div class="camera">
-          <img id="camera-feed" alt="Live SCOPE camera with perception overlays">
-          <button id="distortion-toggle" class="camera-distortion" type="button" aria-pressed="false" disabled title="Waiting for camera calibration">ORIGINAL</button>
-          <span id="perception-mode-label" class="camera-mode">Connecting…</span>
-          <p id="camera-placeholder" class="live-placeholder">Waiting for a camera frame…</p>
+        <div class="frame-labels">
+          <span>RGB</span>
+          <span id="perception-mode-label">Connecting…</span>
+        </div>
+        <div class="camera-canvas">
+          <span class="frame-corner corner-tl"></span><span class="frame-corner corner-tr"></span>
+          <span class="frame-corner corner-bl"></span><span class="frame-corner corner-br"></span>
+          <div class="visual-label">
+            <svg class="feed-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM10.3 9 20 9M13.7 15H3M8.54 12l5-9M15.46 12l-5 9M13.7 9l5 8.66M10.3 15l-5-8.66"/></svg>
+            <strong id="camera-placeholder">Waiting for a camera frame…</strong>
+          </div>
+          <img id="camera-feed" alt="Live SCOPE preview">
         </div>
       </div>
-      <dl class="status-bar" aria-label="System status">
-        <div class="status-chip" id="arm-status"><dt>ARM</dt><dd>Disconnected</dd></div>
-        <div class="status-chip" id="flex-connection"><dt>FLEX</dt><dd>Disconnected</dd></div>
-        <div class="status-chip" id="motion-status"><dt>MOTION</dt><dd>Unavailable</dd></div>
-        <div class="status-chip" id="task-status" role="status"><dt>TASK</dt><dd>Unavailable</dd></div>
-        <div class="status-chip" id="llm-status" role="status"><dt>LLM</dt><dd>Loading</dd></div>
-      </dl>
-      <p id="live-status" class="status" role="status">Connecting to the live session…</p>
+      <div class="camera-controls">
+        <p id="live-status" role="status">Connecting to the live session…</p>
+        <button id="distortion-toggle" type="button" aria-pressed="false" disabled title="Waiting for camera calibration">ORIGINAL</button>
+      </div>
     </section>
-    <aside class="live-reserved" aria-hidden="true"></aside>
   </main>
+  <footer class="status-bar" aria-label="Live system status">
+    <div class="status-groups">
+      <section>
+        <h3>Flex-Endo</h3>
+        <dl>
+          <div id="flex-connection"><dt>Flex</dt><dd>—</dd></div>
+          <div id="arm-status"><dt>Arm</dt><dd>—</dd></div>
+          <div id="motion-status"><dt>Motion</dt><dd>—</dd></div>
+          <div id="task-status" role="status"><dt>Task</dt><dd>—</dd></div>
+        </dl>
+      </section>
+      <dl>
+        <div id="llm-status"><dt>LLM</dt><dd>—</dd></div>
+      </dl>
+    </div>
+    <img class="lab-logo" src="/imgs/ABML_logo.png" alt="Advanced Bio-Medical Robotics Lab">
+  </footer>
   <script src="/static/stage.js"></script>
   <script src="/static/status.js"></script>
   <script src="/static/distortion.js"></script>

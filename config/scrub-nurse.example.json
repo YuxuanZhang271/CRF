@@ -1,7 +1,12 @@
 {
   "schema_version": 1,
   "device": "scrub-nurse",
-  "note": "Reference settings only. The original ROS 2 gateway uses its own MQTT parameters. Recording settings are reserved.",
+  "note": "The observer uses streaming settings and follows the ROS launch MQTT parameters. Recording settings are reserved.",
+  "streaming": {
+    "enabled": true,
+    "host": "auto",
+    "port": 8765
+  },
   "mqtt": {
     "broker_host": "192.168.31.216",
     "broker_port": 1883,

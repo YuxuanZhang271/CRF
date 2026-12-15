@@ -80,6 +80,30 @@ def app_state(server):
     return state
 
 
+def scrub_readings(scrub, receiver=None):
+    """Keep replay readings without repeating raw instrument detections at 20 Hz."""
+    if scrub is None:
+        return None
+    snapshot = scrub.snapshot()
+    if receiver is not None:
+        snapshot = {**snapshot, **receiver.snapshot()}
+    readings = {key: snapshot.get(key) for key in
+                ('connection', 'heartbeat_age_s', 'event_gaps', 'task', 'stop')}
+    streams = {
+        'robot.state': ('status', 'positionRad', 'velocityRadS'),
+        'robot.gripper': ('command', 'state'),
+        'perception.instrument': ('status', 'counts'),
+        'perception.hand': ('visible', 'phase'),
+    }
+    readings['telemetry'] = {
+        name: {'age_s': sample['age_s'], 'stale': sample['stale'],
+               'simulated': sample.get('data', {}).get('source', {}).get('kind') == 'simulator',
+               'body': {key: sample['body'].get(key) for key in streams[name]}}
+        for name, sample in snapshot.get('telemetry', {}).items() if name in streams
+    }
+    return readings
+
+
 class Status:
     """All recording configuration and sampled data are assembled here."""
 
@@ -130,6 +154,7 @@ class Status:
                              'models': voice.pop('models')}
         monitor = getattr(self.server, 'performance', None)
         return {'config': config, 'robot': state, 'camera': camera,
+                'scrub_nurse': scrub_readings(getattr(self.server, 'scrub', None), getattr(self.server, 'streams', None)),
                 'llm': voice, 'performance': monitor.snapshot() if monitor else None}
 
 
@@ -208,6 +233,7 @@ class Recorder:
             self._file = None
             self._frames = None
             self._raw_frames = None
+            self._scrub_media = None
             self._audio = None
             self._audio_file = None
             self._sequence = 0
@@ -259,24 +285,25 @@ class Recorder:
         logging.getLogger().removeHandler(self._log_handler)
         self.stop()
 
-    def event(self, kind, data, *, jpeg=None, raw_jpeg=None, pcm=None):
+    def event(self, kind, data, *, jpeg=None, raw_jpeg=None, pcm=None, media=None):
         # Payloads are immutable source snapshots. JPEG bytes are shared, not copied.
-        size = 4096 + sum(len(blob) for blob in (jpeg, raw_jpeg, pcm) if blob is not None)
+        size = 4096 + sum(len(blob) for blob in (jpeg, raw_jpeg, pcm, media) if blob is not None)
         with self._lock:
             if not self._active:
                 return
             # Reserve room for commands/logs when camera throughput saturates disk.
-            byte_limit = self.queue_bytes * 3 // 4 if jpeg is not None else self.queue_bytes
+            bulk = jpeg is not None or media is not None or kind == 'scrub_data'
+            byte_limit = self.queue_bytes * 3 // 4 if bulk else self.queue_bytes
             item_limit = (self.queue_items - min(128, self.queue_items // 4)
-                          if jpeg is not None else self.queue_items)
+                          if bulk else self.queue_items)
             if self._pending_bytes + size > byte_limit or self._queue.qsize() >= item_limit:
                 self._dropped[kind] = self._dropped.get(kind, 0) + 1
                 return
             self._pending_bytes += size
-            self._queue.put_nowait((time.monotonic(), kind, data, jpeg, raw_jpeg, pcm, size))
+            self._queue.put_nowait((time.monotonic(), kind, data, jpeg, raw_jpeg, pcm, media, size))
 
     def _open_segment(self, index):
-        for name in ('_raw_frames', '_audio', '_audio_file'):
+        for name in ('_scrub_media', '_raw_frames', '_audio', '_audio_file'):
             stream = getattr(self, name)
             if stream is not None:
                 stream.close()
@@ -317,7 +344,7 @@ class Recorder:
             self._config = config
             self._write('config', config, stamp)
         self._write('state', {'robot': snapshot['robot'], 'camera': snapshot['camera'],
-                              'llm': snapshot.get('llm'),
+                              'llm': snapshot.get('llm'), 'scrub_nurse': snapshot.get('scrub_nurse'),
                               'recording': {'dropped': self.status()['dropped']}}, stamp)
         # The passive monitor samples at 1 Hz. Avoid duplicating it at the 20 Hz
         # robot-state rate, while retaining unavailable/stale monitor states.
@@ -335,6 +362,8 @@ class Recorder:
             self._frames.flush()
         if self._raw_frames is not None:
             self._raw_frames.flush()
+        if self._scrub_media is not None:
+            self._scrub_media.flush()
         if self._audio is not None:
             # Publish a valid WAV header during recording as well as on close.
             self._audio.writeframes(b'')
@@ -355,7 +384,7 @@ class Recorder:
         try:
             while not self._closing.is_set() or not self._queue.empty():
                 try:
-                    stamp, kind, data, jpeg, raw_jpeg, pcm, size = self._queue.get(timeout=.1)
+                    stamp, kind, data, jpeg, raw_jpeg, pcm, media, size = self._queue.get(timeout=.1)
                 except queue.Empty:
                     if time.monotonic() - last_flush >= 1.:
                         self._flush()
@@ -364,6 +393,12 @@ class Recorder:
                 with self._lock:
                     self._pending_bytes -= size
                 self._rotate(stamp)
+                if media is not None:
+                    if self._scrub_media is None:
+                        self._scrub_media = (self._segment_dir / 'scrub.bin').open('wb')
+                    data = dict(data, media=dict(segment=self._segment, offset=self._scrub_media.tell(),
+                                                size=len(media)))
+                    self._scrub_media.write(media)
                 if jpeg is not None:
                     if self._frames is None:
                         self._frames = (self._segment_dir / 'camera.mjpeg').open('wb')
@@ -413,7 +448,7 @@ class Recorder:
             self._closing.set()
             # Do not log through the recorder from its failure path.
         finally:
-            for file in (self._frames, self._raw_frames, self._audio, self._audio_file, self._file):
+            for file in (self._scrub_media, self._frames, self._raw_frames, self._audio, self._audio_file, self._file):
                 try:
                     if file is not None:
                         file.close()

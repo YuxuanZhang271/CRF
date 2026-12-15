@@ -84,6 +84,24 @@ def _vector3(value, path):
     return tuple(_number(item, f'{path}[{index}]') for index, item in enumerate(value))
 
 
+def stream_address(value, path):
+    import ipaddress
+    if 'streaming' not in value:
+        # Older complete local profiles predate this section.
+        example = CONFIG_DIR / f"{value['device']}.example.json"
+        value = json.loads(example.read_text(encoding='utf-8'))
+    settings = _object(value, 'streaming', path)
+    if type(settings.get('enabled')) is not bool:
+        raise ValueError(f'{path}.streaming.enabled: expected true or false')
+    host = _string(settings.get('host'), f'{path}.streaming.host')
+    try:
+        address = 'auto' if host == 'auto' else ipaddress.ip_address(host)
+    except ValueError as error:
+        raise ValueError(f'{path}.streaming.host: expected an IP address') from error
+    port = _integer(settings.get('port'), f'{path}.streaming.port', 1, 65535)
+    return (str(address) if settings['enabled'] else None), port
+
+
 def _validate_common(value, path):
     mqtt = _object(value, 'mqtt', path)
     _string(mqtt.get('broker_host'), f'{path}.mqtt.broker_host')
@@ -99,6 +117,8 @@ class FlexEndoSettings:
     """Validated settings consumed by the flex-endo PC app and launcher."""
 
     profile_path: Path
+    stream_host: str | None
+    stream_port: int | None
     broker_host: str
     broker_port: int
     heartbeat_interval_s: int
@@ -141,6 +161,8 @@ class FlexEndoSettings:
         """Return the internal app defaults; explicit disable flags can only disable more."""
         return {
             'settings_path': str(self.profile_path),
+            'stream_host': self.stream_host,
+            'stream_port': self.stream_port,
             'mqtt_broker_host': self.broker_host,
             'mqtt_broker_port': self.broker_port,
             'mqtt_allow_anonymous': self.allow_anonymous,
@@ -216,6 +238,7 @@ def load_flex_endo_settings(config_dir=None):
     if re.fullmatch(r'[A-Z0-9]{4}', camera_fourcc) is None:
         raise ValueError(f'{path}.camera.fourcc: expected four uppercase letters or digits')
 
+    stream_host, stream_port = stream_address(value, path)
     mqtt = value['mqtt']
     if 'allow_anonymous' in mqtt and type(mqtt['allow_anonymous']) is not bool:
         raise ValueError(f'{path}.mqtt.allow_anonymous: expected true or false')
@@ -230,7 +253,7 @@ def load_flex_endo_settings(config_dir=None):
     if microphone is not None:
         microphone = _string(microphone, f'{path}.voice.microphone')
     return FlexEndoSettings(
-        profile_path=path,
+        profile_path=path, stream_host=stream_host, stream_port=stream_port,
         allow_anonymous=mqtt.get('allow_anonymous'),
         broker_host=_string(mqtt['broker_host'], f'{path}.mqtt.broker_host'),
         broker_port=_integer(mqtt['broker_port'], f'{path}.mqtt.broker_port', 1, 65535),

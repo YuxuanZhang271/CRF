@@ -23,7 +23,7 @@ Use the first three switches in any combination or select the dedicated voice la
 | `-NoSCOPE` | Keep camera capture and preview, but disable computer-vision inference, stage recognition, and tracking. |
 | `-VoiceOnly` | Run speech, recording and Scrub Nurse MQTT without the local robots, camera or managed broker. Requires LLM enabled and conflicts with `-NoLLM`. |
 
-Per-PC settings are in `config/flex-endo.example.json` and `config/scrub-nurse.example.json`. Copy the full flex-endo example to the ignored `config/flex-endo.local.json` to customize that PC; the launcher and app read the same profile. The integrated dashboard starts the local MQTT broker. See [Windows MQTT](src/utilities/mqtt_broker/README.md) for pairing and [Scrub Nurse](src/scrub_nurse_robo/README.md) for the separate Ubuntu source tree.
+Per-PC settings are in `config/flex-endo.example.json` and `config/scrub-nurse.example.json`. Copy the full flex-endo example to the ignored `config/flex-endo.local.json` to customize that PC; the launcher and app read the same profile. The integrated dashboard starts the local MQTT broker and automatically discovers [Scrub Nurse streams](src/utilities/scrub_stream/README.md#start-both-systems). After the [one-time Ubuntu setup](src/utilities/scrub_stream/README.md#ubuntu-deployment), the original ROS launch command starts the observer. See [Windows MQTT](src/utilities/mqtt_broker/README.md) for pairing and [Scrub Nurse](src/scrub_nurse_robo/README.md) for the separate Ubuntu source tree.
 
 The profile's `flex_driver.feedback` may be `Planned`, `Encoder`, or `Simulated`. `Planned` and `Encoder` control physical Flex hardware; `Simulated` simulates Flex only—the UR5 remains physical unless `-NoFlexEndo` is used.
 
@@ -37,7 +37,7 @@ For [Voice Only](src/llm/README.md#voice-only), use a separate [broker](src/util
 
 ## Recording
 
-Press **RECORD** to start a session recording and **STOP REC** to save it. Voice Only saves microphone audio and speech/MQTT events. Integrated recordings include camera frames, system state, commands, detections, console messages, performance readings, and microphone audio. When ASR+LLM is enabled, voice recognition also maintains its separate archive under `logs/llm/archives/`.
+Press **RECORD** to start a session recording and **STOP REC** to save it. Voice Only saves microphone audio and speech/MQTT events. Integrated recordings include camera frames, system state, commands, detections, console messages, performance readings, and microphone audio. When [Scrub Nurse streaming](src/utilities/scrub_stream/README.md) is enabled, RECORD also saves incoming observations, RGB and lossless depth. When ASR+LLM is enabled, voice recognition also maintains its separate archive under `logs/llm/archives/`.
 
 Run the standalone, read-only viewer from the repository root in the active `crf` environment, without starting the robot app:
 

@@ -40,6 +40,7 @@ const state = {
   cursor: 0,
   brokerConnected: false,
   sending: false,
+  scrubBlocked: false,
   latest: null,
 };
 
@@ -76,11 +77,12 @@ function setMenu(select, entries, placeholder) {
 
 function updateSendButton() {
   sendButton.disabled = !state.brokerConnected || state.sending
-    || !actionInput.value || (actionInput.value === "grasp" && !targetInput.value);
+    || (state.scrubBlocked && deviceInput.value === "scrub-nurse" && actionInput.value !== "stop")
+    || !actionInput.value || (["grasp", "give"].includes(actionInput.value) && !targetInput.value);
 }
 
 function updateFields() {
-  const grasp = actionInput.value === "grasp";
+  const grasp = ["grasp", "give"].includes(actionInput.value);
   byId("target-field").hidden = !grasp;
   targetInput.required = grasp;
   if (!grasp) targetInput.value = "";
@@ -205,6 +207,41 @@ function renderPresence(peers) {
   }
 }
 
+function renderData(snapshot) {
+  const samples = snapshot.samples || {};
+  const robot = samples["robot.state"];
+  const gripper = samples["robot.gripper"];
+  const tools = samples["perception.instrument"];
+  const hand = samples["perception.hand"];
+  function show(id, label, sample, value) {
+    const sim = sample?.data?.source?.kind === "simulator";
+    byId(id).textContent = (sim ? "SIM · " : "") + label + " · " + (sample
+      ? (sample.stale ? "已过期" : value) + " · " + clock.format(sample.time)
+      : "等待上报");
+  }
+  show("robot-state", "关节反馈", robot, robot?.body.status);
+  show("gripper-state", "夹爪", gripper, gripper?.body.command + " / " + gripper?.body.state);
+  const counts = Object.entries(tools?.body.counts || {}).map(([name, n]) => toolLabel(name) + " × " + n);
+  show("instrument-state", "器械", tools, tools?.body.status === "OK"
+    ? counts.join("、") || "未检测到" : tools?.body.status);
+  const point = hand?.body.pose?.positionM;
+  show("hand-state", "右手", hand, point ? point.map(n => n.toFixed(3)).join(", ") + " m" : "无有效定位");
+
+  const chain = snapshot.chain;
+  state.scrubBlocked = Boolean(snapshot.stopPending || chain?.active);
+  byId("stop-warning").hidden = !snapshot.stopPending;
+  byId("chain").hidden = !chain;
+  if (chain) {
+    byId("chain").textContent = "递送＋" + toolLabel(chain.target) + " · " + chain.message;
+    if (state.latest?.requestId === chain.grasp && chain.step === "deliver") {
+      state.latest = {device: "scrub-nurse", action: "deliver", requestId: chain.current,
+        sequenceId: chain.sequence, eventSeq: 0, status: chain.active ? "PENDING" : "UNKNOWN"};
+      renderLatest(state.history);
+    }
+  }
+  updateSendButton();
+}
+
 async function poll() {
   try {
     const response = await fetch("/api/state?after=" + state.cursor);
@@ -223,9 +260,11 @@ async function poll() {
       renderTraffic();
       renderLatest(snapshot.entries);
     }
+    renderData(snapshot);
   } catch {
     showConnection(false, "控制台连接中断");
     renderPresence(null);
+    renderData({stopPending: !byId("stop-warning").hidden});
   } finally {
     if (state.latest?.action === "stop") renderLatest([]);
     window.setTimeout(poll, 600);
@@ -239,9 +278,11 @@ function notice(message, error = false) {
   item.classList.toggle("error", error);
 }
 
-async function submitCommand(event) {
+let submission = 0;
+async function submitCommand(event, stop = false) {
   event.preventDefault();
-  if (sendButton.disabled) return;
+  if (!stop && sendButton.disabled) return;
+  const id = ++submission;
   state.sending = true;
   updateSendButton();
   notice("正在提交指令");
@@ -249,24 +290,26 @@ async function submitCommand(event) {
     const response = await fetch("/api/command", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({
+      body: JSON.stringify(stop ? {device: "scrub-nurse", action: "stop", target: null} : {
         device: deviceInput.value, action: actionInput.value,
-        target: actionInput.value === "grasp" ? targetInput.value : null,
+        target: ["grasp", "give"].includes(actionInput.value) ? targetInput.value : null,
       }),
     });
     const result = await response.json();
+    if (id !== submission) return;
     if (!response.ok) throw new Error(result.error || "发送失败");
     const packet = result.packet;
     state.latest = {
-      device: packet.Device, action: packet.body.action, target: packet.body.target, deadline: performance.now() + 4000,
-      requestId: packet.data.requestId, sequenceId: packet.sequenceId, status: result.status, eventSeq: 0,
+      device: packet.Device, action: packet.body.action, target: packet.body.target,
+      sequenceId: packet.sequenceId, deadline: performance.now() + 4000,
+      requestId: packet.data.requestId, status: result.status, eventSeq: 0,
     };
     notice(result.status === "UNKNOWN" ? "发送状态待确认，请查看对应请求的回包。" : "");
     renderLatest(state.history);
   } catch (error) {
-    notice(error.message, true);
+    if (id === submission) notice(error.message, true);
   } finally {
-    state.sending = false;
+    if (id === submission) state.sending = false;
     updateSendButton();
   }
 }
@@ -275,6 +318,7 @@ for (const filter of [filterDevice, filterChannel, filterSearch]) filter.addEven
 deviceInput.addEventListener("change", selectDevice);
 actionInput.addEventListener("change", updateFields);
 targetInput.addEventListener("change", updateSendButton);
+byId("stop").addEventListener("click", event => submitCommand(event, true));
 byId("command-form").addEventListener("submit", submitCommand);
 byId("copy-packet").addEventListener("click", async () => {
   try {

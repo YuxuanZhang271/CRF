@@ -24,6 +24,7 @@ from flex_endo_robo.flex_endo.flex_ipc import MIN_SPEED_DEG_S, SPEED_PRESETS_DEG
 from flex_endo_robo.ur5_rtde_server import TCP_HOST, open_relay, serve_relay
 from scope.camera import CameraFeed
 from utilities.mqtt_broker.client import ScrubNurse
+from utilities.scrub_stream.receiver import Receiver
 from utilities.mqtt_broker.session import TOOLS
 from utilities.runtime.events import record_event
 from utilities.runtime.status import COMMAND_NAMES, Recorder, Status, app_state
@@ -107,6 +108,12 @@ class _Handler(BaseHTTPRequestHandler):
         if asset is not None:
             filename, content_type = asset
             self._send(200, content_type, (STATIC_DIR / filename).read_bytes())
+        elif url.path == '/api/scrub-nurse/streams':
+            self._json(self.server.streams.snapshot())
+        elif url.path in ('/api/scrub-nurse/rgb', '/api/scrub-nurse/depth'):
+            stamp = parse_qs(url.query).get('stamp', [None])[0]
+            image = self.server.streams.image(url.path.rsplit('/', 1)[1], stamp)
+            self._send(200 if image else 404, 'image/jpeg', image or b'')
         elif url.path == '/api/state':
             try:
                 state = app_state(self.server)
@@ -157,14 +164,15 @@ class _Handler(BaseHTTPRequestHandler):
                                               or self.server.interrupting)})
         elif url.path == '/api/camera/stream':
             try:
-                revision = int(parse_qs(url.query).get('revision', [''])[0])
+                query = parse_qs(url.query)
+                revision = int(query.get('revision', [''])[0])
             except ValueError:
                 return self._json({'error': 'Expected a camera revision'}, 400)
-            self._stream_camera(revision)
+            self._stream_camera(revision, semseg=query.get('semseg') != ['0'])
         else:
             self._send(404, 'text/plain', b'not found')
 
-    def _stream_camera(self, revision):
+    def _stream_camera(self, revision, *, semseg=True):
         state = self.server.camera.status()
         if revision != state['revision'] or not state['ready']:
             return self._json({'error': 'Camera frame unavailable'}, 503)
@@ -173,7 +181,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header('Cache-Control', 'no-store')
         self.end_headers()
         try:
-            for jpeg in self.server.camera.frames(revision):
+            for jpeg in self.server.camera.frames(revision, semseg=semseg):
                 header = f'--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {len(jpeg)}\r\n\r\n'
                 self.wfile.write(header.encode('ascii') + jpeg + b'\r\n')
         except OSError:
@@ -615,6 +623,9 @@ def _run_app():
             srv.node.task_executor = srv.executor
             srv.camera.recorder = srv.recorder
             resources.callback(srv.recorder.close)
+            srv.streams = Receiver(args.stream_host, args.stream_port, srv.recorder).start()
+            srv.scrub.streams = srv.streams
+            resources.callback(srv.streams.close)
             if srv.relay is not None:
                 relay_shutdown = threading.Event()
                 relay_thread = threading.Thread(
