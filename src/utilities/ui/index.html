@@ -1,313 +1,424 @@
-<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ABML General Surgical Platform</title>
-<script src="/static/theme.js"></script>
-<link rel="stylesheet" href="/static/dashboard.css">
-<link rel="stylesheet" href="/static/performance.css"></head><body>
-<header class="platform-header">
-  <h1>ABML General Surgical Platform</h1>
-  <div class="brand-actions">
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="General Surgical Platform dashboard for FlexEndo and ScrubNurse.">
+  <title>General Surgical Platform</title>
+  <script src="/static/theme.js"></script>
+  <link rel="stylesheet" href="/static/platform.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+        <path d="M3 12 16 5l13 7" stroke="var(--sky)"/>
+        <path d="m3 17 13-7 13 7-13 7z" stroke="var(--indigo)"/>
+        <path d="m3 22 13 7 13-7" stroke="var(--teal)"/>
+      </svg>
+      <h1>General Surgical Platform</h1>
+    </div>
+    <div class="top-actions">
+      <div class="view-switch segmented" role="group" aria-label="Choose embodiment focus">
+        <button type="button" class="view-button" data-view="flex" aria-pressed="false"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h18v14H3zM16 5v14"/></svg>FlexEndo</button>
+        <button type="button" class="view-button" data-view="both" aria-pressed="true"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h18v14H3zM12 5v14"/></svg>Balance</button>
+        <button type="button" class="view-button" data-view="scrub" aria-pressed="false"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h18v14H3zM8 5v14"/></svg>ScrubNurse</button>
+      </div>
+      <button type="button" class="quiet-button" id="theme-toggle" aria-pressed="false">Light theme</button>
+      <div class="header-controls" aria-label="Safety and perception controls">
+        <button type="button" class="header-test" id="perception-toggle" disabled>MODE</button>
+        <button type="button" class="header-interrupt" id="interrupt" aria-keyshortcuts="i" title="Interrupt motion and request remote STOP (I)"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 6v12M15 6v12"/></svg>Interrupt (I)</button>
+        <button type="button" class="header-stop" id="stop" aria-label="Stop session" title="Request both stops and shut down the local session" disabled><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 6h12v12H6z"/></svg>Stop</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="dashboard-frame" id="dashboard-frame" data-view="both">
+    <section class="embodiments" id="embodiments" aria-label="Embodiment workspaces">
+      <article class="embodiment flex-card" data-embodiment="flex" aria-labelledby="flex-title">
+        <header class="embodiment-header">
+          <div class="embodiment-title">
+            <h2 id="flex-title"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 3H4v5m11-5h5v5M9 21H4v-5m11 5h5v-5M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0Z"/></svg>Flex-Endo</h2>
+          </div>
+          <a href="/live" target="_blank" rel="noopener">Live view ↗</a>
+        </header>
+
+        <div class="embodiment-content">
+          <section class="visual-area" aria-label="FlexEndo visualization">
+            <div class="scope-preview">
+              <div class="camera-stage">
+                <div class="frame-labels">
+                  <span>RGB</span>
+                  <span id="perception-mode-label">Connecting…</span>
+                </div>
+                <div class="camera-canvas">
+                  <span class="frame-corner corner-tl"></span><span class="frame-corner corner-tr"></span>
+                  <span class="frame-corner corner-bl"></span><span class="frame-corner corner-br"></span>
+                  <div class="visual-label">
+                    <svg class="feed-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM10.3 9 20 9M13.7 15H3M8.54 12l5-9M15.46 12l-5 9M13.7 9l5 8.66M10.3 15l-5-8.66"/></svg>
+                    <strong id="camera-placeholder">Waiting for camera…</strong>
+                  </div>
+                  <img id="camera-feed" alt="Live SCOPE preview">
+                </div>
+                <div class="frame-labels frame-bottom">
+                  <span id="frame-info">—</span>
+                  <button type="button" id="distortion-toggle" disabled aria-pressed="false">ORIGINAL</button>
+                </div>
+              </div>
+              <div class="camera-controls">
+                <div class="zoom-presets" role="group" aria-label="Zoom presets">
+                  <button type="button" class="mini-button" data-zoom="1">1×</button>
+                  <button type="button" class="mini-button" data-zoom="1.5">1.5×</button>
+                  <button type="button" class="mini-button" data-zoom="2">2×</button>
+                </div>
+                <input id="camera-zoom" type="range" min="1" max="2" step="0.001" value="1" aria-label="Camera zoom">
+                <output id="camera-zoom-ratio" for="camera-zoom">1×</output>
+                <button type="button" id="zoom-in" data-zoom-step="1">ZOOM IN</button>
+                <button type="button" id="zoom-out" data-zoom-step="-1" disabled>ZOOM OUT</button>
+              </div>
+            </div>
+
+            <div class="subpanel visual-state-panel" aria-label="FlexEndo robot state">
+              <div class="subpanel-heading"><h3>UR5</h3></div>
+              <div class="joint-strip flex-joints" aria-label="Six-axis UR5 joint feedback">
+                <div><strong>J1 <small>Pan</small></strong><span>—</span></div>
+                <div><strong>J2 <small>Lift</small></strong><span>—</span></div>
+                <div><strong>J3 <small>Elbow</small></strong><span>—</span></div>
+                <div><strong>J4 <small>Wr1</small></strong><span>—</span></div>
+                <div><strong>J5 <small>Wr2</small></strong><span>—</span></div>
+                <div><strong>J6 <small>Wr3</small></strong><span>—</span></div>
+              </div>
+              <dl class="reading-grid">
+                <div><dt>Link XYZ</dt><dd id="link-position" title="Endoscope link position in the UR5 base frame">—</dd></div>
+              </dl>
+              <div class="motion-readout" id="rcm-plot">
+                <div class="motion-plot" aria-hidden="true"><i class="plot-tip" hidden></i></div>
+                <dl>
+                  <div><dt>RCM tilt</dt><dd id="rcm-tilt">—</dd></div>
+                  <div><dt>Insertion</dt><dd id="rcm-insertion">—</dd></div>
+                  <div><dt>Tip limit</dt><dd id="arm-limit-value">—</dd></div>
+                </dl>
+              </div>
+              <h3>FlexEndo</h3>
+              <div class="motion-readout" id="flex-plot">
+                <div class="motion-plot" aria-hidden="true"><i class="plot-tip" hidden></i><i class="roll" hidden></i></div>
+                <dl id="flex-state"></dl>
+              </div>
+              <div class="tendons">
+                <span id="tendon-label">Tendons (mm)</span>
+                <dl id="tendons"></dl>
+              </div>
+            </div>
+          </section>
+
+          <section class="data-area" aria-label="FlexEndo state, controls, and tasks">
+            <div class="subpanel control-panel">
+              <div class="subpanel-heading"><h3>Arm controls</h3>
+                <button type="button" class="secondary" id="arm-reset" disabled>Reset arm</button>
+              </div>
+              <form class="limit-row" novalidate>
+                <label>Tip limit (°) <input type="number" id="arm-limit" list="arm-presets" min="10" step="1" required disabled></label>
+                <label>Speed <select id="arm-linear-speed" required disabled><option value="12.5">0.5×</option><option value="25">1×</option><option value="50">2×</option><option value="125">5×</option></select></label>
+                <button type="submit" class="mini-button apply-button" disabled>APPLY</button>
+              </form>
+              <div class="button-row">
+                <button type="button" class="mini-button" id="arm-mode" disabled>MODE</button>
+                <button type="button" class="mini-button" id="arm-freedrive" disabled aria-pressed="false">FREEDRIVE</button>
+                <button type="button" class="mini-button" id="pull-out" disabled>PULL OUT</button>
+              </div>
+              <div class="direction-pad" aria-label="Arm directional controls">
+                <button class="jog-plus" type="button" data-key="arm_fwd" disabled>FWD</button>
+                <button class="jog-up" type="button" aria-label="Arm up" data-key="arm_up" disabled>↑</button>
+                <button class="jog-minus" type="button" data-key="arm_bwd" disabled>BWD</button>
+                <button class="jog-left" type="button" aria-label="Arm left" data-key="arm_left" disabled>←</button>
+                <button class="jog-down" type="button" aria-label="Arm down" data-key="arm_down" disabled>↓</button>
+                <button class="jog-right" type="button" aria-label="Arm right" data-key="arm_right" disabled>→</button>
+              </div>
+            </div>
+            <div class="subpanel control-panel">
+              <div class="subpanel-heading"><h3>Flex controls</h3>
+                <button type="button" class="secondary" id="flex-return-zero" disabled>Return to zero</button>
+              </div>
+              <form class="limit-row" novalidate>
+                <label>Bend limit (°) <input type="number" id="flex-limit" list="flex-presets" min="30" step="1" required disabled></label>
+                <label>Speed <select id="flex-speed" required disabled><option value="5">0.5×</option><option value="10">1×</option><option value="20">2×</option><option value="50">5×</option></select></label>
+                <button type="submit" class="mini-button apply-button" disabled>APPLY</button>
+              </form>
+              <div class="button-row" id="flex-calibration">
+                <button type="button" class="mini-button" id="calibrate" disabled>CALIBRATE</button>
+                <button type="button" class="mini-button" id="water-spray" data-key="flex_water" disabled>WATER SPRAY</button>
+                <button type="button" class="mini-button" id="gas-spray" data-key="flex_gas" disabled>AIR SPRAY</button>
+              </div>
+              <button type="button" id="flex-recheck" hidden disabled>Recheck Flex inputs</button>
+              <div class="direction-pad" id="flex-model-controls" aria-label="Flex model controls" hidden>
+                <button type="button" data-key="flex_r" disabled>ARC +</button>
+                <button type="button" data-key="flex_w" disabled>BEND −</button>
+                <button type="button" data-key="flex_f" disabled>ARC −</button>
+                <button type="button" data-key="flex_a" disabled>YAW +</button>
+                <button type="button" data-key="flex_s" disabled>BEND +</button>
+                <button type="button" data-key="flex_d" disabled>YAW −</button>
+              </div>
+              <div class="direction-pad" id="flex-hardware-controls" aria-label="Flex directional controls">
+                <button class="jog-plus" type="button" data-key="flex_roll_minus" disabled>ROLL LEFT</button>
+                <button class="jog-up" type="button" data-key="flex_up" disabled>BEND UP</button>
+                <button class="jog-minus" type="button" data-key="flex_roll_plus" disabled>ROLL RIGHT</button>
+                <button class="jog-left" type="button" data-key="flex_left" disabled>BEND LEFT</button>
+                <button class="jog-down" type="button" data-key="flex_down" disabled>BEND DOWN</button>
+                <button class="jog-right" type="button" data-key="flex_right" disabled>BEND RIGHT</button>
+              </div>
+            </div>
+            <div class="subpanel tasks-panel">
+              <div class="subpanel-heading"><h3>Tasks</h3>
+                <dl><div id="task-status" role="status"><dd>Connecting…</dd></div></dl>
+                <span id="procedure-status" role="status"></span>
+              </div>
+              <div class="task-grid" id="task-options"></div>
+            </div>
+          </section>
+        </div>
+      </article>
+
+      <article class="embodiment scrub-card" data-embodiment="scrub" aria-labelledby="scrub-title">
+        <header class="embodiment-header">
+          <div class="embodiment-title">
+            <h2 id="scrub-title"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 21h12M6 21v-3h6v3M7 15l-2-5m6 5 1-4M10 5l6-1 1 4-5 1M10 8a3 3 0 1 1-6 0 3 3 0 0 1 6 0Zm7 0 2 3m-4 4v-3l4-1 3 2-1 3"/></svg>Scrub-Nurse</h2>
+          </div>
+          <p id="scrub-stop" role="alert" hidden></p>
+        </header>
+
+        <div class="embodiment-content scrub-content">
+          <section class="scrub-visuals" aria-label="Scrub Nurse cameras and remote tasks">
+            <div class="rgbd-grid">
+              <div class="sensor-placeholder">
+                <div class="frame-labels"><span>RGB</span></div>
+                <div class="sensor-canvas rgb-canvas">
+                  <svg class="feed-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 4h6l2 3h3a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h3zM16 13a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z"/></svg>
+                  <strong>RGB frame</strong>
+                </div>
+                <div class="frame-labels frame-bottom"><span>Stream unavailable</span></div>
+              </div>
+              <div class="sensor-placeholder">
+                <div class="frame-labels"><span>DEPTH</span></div>
+                <div class="sensor-canvas depth-canvas">
+                  <svg class="feed-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>
+                  <strong>Depth frame</strong>
+                </div>
+                <div class="frame-labels frame-bottom"><span>Stream unavailable</span></div>
+              </div>
+            </div>
+            <div class="subpanel scrub-task-panel">
+              <div class="subpanel-heading"><h3>Remote task controls</h3></div>
+              <label class="tool-picker" for="scrub-tool">Instrument
+                <select id="scrub-tool" disabled>
+                  <option value="">Select instrument</option>
+                </select>
+              </label>
+              <div class="remote-actions">
+                <button type="button" class="mini-button" data-scrub="1" disabled><span>1</span> Reset</button>
+                <button type="button" class="mini-button" data-scrub="17" disabled><span>17</span> Grab</button>
+                <button type="button" class="mini-button" data-scrub="18" disabled><span>18</span> Give</button>
+              </div>
+              <p id="scrub-result" role="status">Waiting for gateway</p>
+              <p class="remote-warning">The original controller does not support STOP. Verify the remote robot separately.</p>
+            </div>
+          </section>
+          <section class="scrub-readings" aria-label="Scrub Nurse state and perception">
+            <div class="subpanel visual-state-panel scrub-state-panel" aria-label="ScrubNurse robot state">
+              <div class="subpanel-heading"><h3>Arm + gripper</h3><small>No telemetry</small></div>
+              <div class="joint-strip" aria-label="Six arm joints and a separate gripper">
+                <div><strong>J1</strong><span>—</span><small>—</small></div>
+                <div><strong>J2</strong><span>—</span><small>—</small></div>
+                <div><strong>J3</strong><span>—</span><small>—</small></div>
+                <div><strong>J4</strong><span>—</span><small>—</small></div>
+                <div><strong>J5</strong><span>—</span><small>—</small></div>
+                <div><strong>J6</strong><span>—</span><small>—</small></div>
+                <div><strong>Gripper</strong><span>—</span><small>—</small></div>
+              </div>
+              <dl class="reading-grid compact-grid">
+                <div><dt>Motion</dt><dd>—</dd></div>
+                <div><dt>Sample age</dt><dd>—</dd></div>
+                <div><dt>TCP / frame</dt><dd>—</dd></div>
+                <div><dt>Seq / clock</dt><dd>—</dd></div>
+              </dl>
+            </div>
+            <div class="perception-grid">
+              <div class="subpanel">
+                <div class="subpanel-heading"><h3>Instrument perception</h3></div>
+                <dl class="perception-readings">
+                  <div><dt>Instrument</dt><dd>—</dd></div>
+                  <div><dt>OBB</dt><dd>—</dd></div>
+                  <div><dt>Grasp depth</dt><dd>—</dd></div>
+                  <div><dt>Target pose</dt><dd>—</dd></div>
+                </dl>
+              </div>
+              <div class="subpanel">
+                <div class="subpanel-heading"><h3>Human hand / handoff</h3></div>
+                <dl class="perception-readings">
+                  <div><dt>Hand visibility</dt><dd>—</dd></div>
+                  <div><dt>Pose · world</dt><dd>—</dd></div>
+                  <div><dt>Handoff area</dt><dd>—</dd></div>
+                  <div><dt>Inference</dt><dd>—</dd></div>
+                </dl>
+              </div>
+            </div>
+          </section>
+        </div>
+      </article>
+    </section>
+
+    <section class="utility-section" id="utility-panels" aria-labelledby="utilities-title">
+      <header class="section-heading">
+        <div class="embodiment-title">
+          <h2 id="utilities-title"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10M11 6a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm6 6a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm-6 6a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z"/></svg>System</h2>
+        </div>
+      </header>
+      <div class="utility-grid">
+        <article class="utility-card llm-utility">
+          <header class="utility-heading llm-heading">
+            <h3><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0ZM5 10v1a7 7 0 0 0 14 0v-1M12 18v4m-4 0h8"/></svg>LLM</h3>
+            <div class="llm-heading-actions">
+              <button class="mini-button" type="button" id="listen" disabled aria-pressed="false">LISTEN</button>
+            </div>
+          </header>
+          <details class="microphones">
+            <summary>Microphones</summary>
+            <fieldset id="mic-controls" disabled>
+              <legend>Microphones</legend>
+              <div class="mic-row">
+                <select id="mic-mode" aria-label="Microphone mode">
+                  <option value="single">Single mic</option>
+                  <option value="dual">Dual mic</option>
+                </select>
+                <span id="mic-status" role="status">Connecting…</span>
+                <button id="mic-apply" type="button">Apply</button>
+              </div>
+              <label>Primary<select id="mic-primary"></select></label>
+              <label hidden>Reference<select id="mic-reference"></select></label>
+            </fieldset>
+          </details>
+          <p class="detail-line"><span id="llm-load-time">Loading…</span> · <span id="llm-trigger" role="status"></span></p>
+          <div class="log-output" id="llm-output" role="log" aria-label="Speech recognition" tabindex="0"></div>
+        </article>
+
+        <article class="utility-card scope-utility">
+          <header class="utility-heading scope-heading">
+            <h3><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8V4h4m10 0h4v4m0 8v4h-4M7 20H3v-4M2 12h6l2-4 4 8 2-4h6"/></svg>SCOPE</h3>
+            <div class="scope-options">
+              <button type="button" class="mini-button" id="flow-toggle" disabled aria-pressed="false">FLOW</button>
+              <button type="button" class="mini-button" id="tracking" disabled aria-pressed="false">TRACK</button>
+            </div>
+          </header>
+          <div id="surgical-stage">
+            <p id="stage-status" class="detail-line" role="status">Waiting for SCOPE…</p>
+            <details id="stage-details" hidden>
+              <summary id="stage-summary">Surgical stage</summary>
+              <div id="stage-content">
+                <ol id="stage-rail" class="stage-rail" aria-label="Surgical stages"></ol>
+                <p id="stage-context"></p>
+              </div>
+            </details>
+          </div>
+          <div class="scope-control-row">
+            <span id="category-count">YOLO</span>
+            <span id="detection"></span>
+          </div>
+          <div class="category-options" id="category-options" role="group" aria-label="SCOPE categories"></div>
+        </article>
+
+        <article class="utility-card comm-utility">
+          <header class="utility-heading">
+            <h3><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M8 16a6 6 0 0 1 8 0M5 12a10 10 0 0 1 14 0M2 8a15 15 0 0 1 20 0M12 20h.01"/></svg>COMM</h3>
+          </header>
+          <div class="comm-metrics">
+            <div><span>Broker</span><strong id="broker-status">—</strong></div>
+            <div><span>Heartbeat age</span><strong id="heartbeat-age">—</strong></div>
+            <div title="Latest first reply (60 s) / current task duration at final response"><span>Reply / task</span>
+              <strong><span id="performance-mqtt">—</span> / <span id="task-duration">—</span></strong>
+            </div>
+            <div title="Missing task response events this session"><span>Seq gaps</span><strong id="event-gaps">—</strong></div>
+          </div>
+        </article>
+
+        <article class="utility-card rec-utility">
+          <header class="utility-heading">
+            <h3>REC <a href="/viewer" target="_blank" rel="noopener">Viewer ↗</a></h3>
+            <div class="recording-status-row">
+              <span class="recording-indicator" id="record-indicator"></span>
+              <strong id="recording-status">Checking…</strong>
+            </div>
+            <button class="mini-button" type="button" id="record" disabled>RECORD</button>
+          </header>
+        </article>
+
+        <article class="utility-card console-utility">
+          <header class="utility-heading">
+            <h3><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m4 5 7 7-7 7m9 0h7"/></svg>Console</h3>
+          </header>
+          <div class="log-output" id="console-output" role="log" aria-label="Console" tabindex="0"></div>
+        </article>
+
+        <article class="utility-card perf-utility" id="hardware-performance">
+          <header class="utility-heading">
+            <h3><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 17h4l4-11 4 14 3-10 2 7h3"/></svg>Performance</h3>
+            <button type="button" class="secondary" data-performance-metric="mqtt" aria-pressed="false">MQTT</button>
+          </header>
+          <div class="metric-picker segmented" role="group" aria-label="Performance metric">
+            <button type="button" data-performance-metric="cpu" aria-pressed="true">CPU <strong id="performance-cpu">—</strong></button>
+            <button type="button" data-performance-metric="ram" aria-pressed="false">RAM <strong id="performance-ram">—</strong></button>
+            <button type="button" data-performance-metric="gpu" aria-pressed="false">GPU <strong id="performance-gpu">—</strong></button>
+          </div>
+          <div class="performance-plot">
+            <div class="plot-axis performance-axis"><span>100%</span><span>0%</span></div>
+            <svg id="performance-chart" viewBox="0 0 240 90" preserveAspectRatio="none" role="img">
+              <path class="plot-grid" d="M0 1H240 M0 45H240 M0 89H240"/>
+              <g id="performance-lines"></g>
+            </svg>
+            <div class="plot-time"><span>60 s ago</span><span>Now</span></div>
+          </div>
+          <p class="detail-line" id="performance-status" role="status"></p>
+          <ul id="performance-legend"></ul>
+          <details class="detail-line"><summary>Details</summary>
+            <p id="performance-detail"></p><p id="performance-note"></p>
+          </details>
+        </article>
+
+      </div>
+    </section>
+  </main>
+
+  <footer class="status-bar" aria-label="System status">
+    <div class="status-groups">
+      <section>
+        <h3>Flex-Endo</h3>
+        <dl>
+          <div id="flex-connection"><dt>Flex</dt><dd>—</dd></div>
+          <div id="arm-status"><dt>Arm</dt><dd>—</dd></div>
+          <div id="motion-status"><dt>Motion</dt><dd>—</dd></div>
+        </dl>
+      </section>
+      <section title="A gateway heartbeat provides no arm feedback">
+        <h3>Scrub-Nurse</h3>
+        <dl>
+          <div id="scrub-arm"><dt>Arm</dt><dd>—</dd></div>
+          <div id="scrub-motion"><dt>Motion</dt><dd>—</dd></div>
+        </dl>
+      </section>
+      <dl>
+        <div id="llm-status"><dt>LLM</dt><dd>—</dd></div>
+        <div id="scope-status"><dt>SCOPE</dt><dd>—</dd></div>
+        <div id="comm-status"><dt>COMM</dt><dd>—</dd></div>
+      </dl>
+    </div>
     <img class="lab-logo" src="/imgs/ABML_logo.png" alt="Advanced Bio-Medical Robotics Lab">
-    <button id="theme-toggle" type="button" aria-pressed="false" title="Switch color mode">Light mode</button>
-    <button id="perception-toggle" type="button" aria-pressed="true" title="Switch between test detection and full surgical perception">Test mode</button>
-    <a class="view-link" href="/live" target="_blank" rel="noopener" title="Duplicate surgical stage and annotated camera in a new tab">Open live view ↗</a>
-  </div>
-</header>
-<main class="workspace">
-<section class="panel robot-panel" id="robot-panel" aria-labelledby="control-heading">
-<h2 id="control-heading" class="sr-only">Flex-Endo-Robo</h2>
-<div class="panel-scroll" tabindex="0" aria-label="Robot controls">
-  <div class="card primary-actions">
-    <div class="actions">
-      <button id="bird-eye" onclick="post('/api/cmd/bird_eye')" title="Bird-eye view · Alt+B" aria-keyshortcuts="Alt+b">BIRD-EYE</button>
-      <button id="clean-lens" onclick="post('/api/cmd/clean_lens')" title="Water 3 seconds, then gas 3 seconds; click again to cancel" disabled>CLEAN LENS</button>
-      <button id="pull-out" title="Prepare zero pose, then press again to withdraw · Alt+P" aria-keyshortcuts="Alt+p" disabled>PULL OUT</button>
-    </div>
-    <div class="actions stop-actions">
-      <button id="interrupt" class="interrupt" onclick="interruptMotion()" title="Cancel motion and keep the session open · I" aria-keyshortcuts="i">INTERRUPT</button>
-      <button id="stop" class="estop" onclick="stopSession()" title="Request both stops and shut down the local app">STOP</button>
-    </div>
-    <p id="procedure-status" class="status" role="status"></p>
-    <p class="shortcut-tips" aria-label="Procedure keyboard shortcuts">
-      <span><kbd>Alt</kbd>+<kbd>B</kbd> bird-eye</span>
-      <span><kbd>Alt</kbd>+<kbd>P</kbd> pull out</span>
-      <span><kbd>I</kbd> interrupt</span>
-    </p>
-  </div>
-
-    <div class="card"><h3>UR5</h3>
-      <dl class="grid" id="arm-state"></dl>
-      <div class="actions control-settings">
-        <form class="limit-editor device-limits" id="arm-limit-form" novalidate>
-          <label for="arm-limit">Tip limit (°)</label>
-          <input id="arm-limit" type="number" min="10" step="1" required disabled>
-          <label for="arm-linear-speed">Speed limit</label>
-          <select id="arm-linear-speed" required disabled>
-            <option value="12.5">0.5x</option>
-            <option value="25" selected>1x</option>
-            <option value="50">2x</option>
-            <option value="125">5x</option>
-          </select>
-          <button type="submit" disabled>APPLY</button>
-        </form>
-        <div class="actions device-actions">
-          <button id="arm-freedrive" onclick="toggleFreedrive()" aria-label="Toggle UR5 Freedrive" aria-pressed="false" aria-keyshortcuts="Alt+Shift+f" title="Toggle hand guiding; hold Alt+Shift+F for keyboard Freedrive" disabled>FREEDRIVE</button>
-          <button id="arm-reset" onclick="post('/api/cmd/reset')" aria-label="Reset arm">RESET</button>
-        </div>
-      </div>
-      <h3 class="control-title">Arm controls</h3>
-      <div class="command-grid">
-        <button id="arm-mode" class="control-mode" onclick="post('/api/mode/arm')" aria-label="Toggle arm mode" aria-pressed="false" aria-keyshortcuts="Alt+m" title="Toggle linear/RCM mode · Alt+M">Toggle mode</button>
-        <button class="direction control-left" data-key="arm_left" aria-label="Arm left">←</button>
-        <button class="direction control-up" data-key="arm_up" aria-label="Arm up">↑</button>
-        <button class="direction control-down" data-key="arm_down" aria-label="Arm down">↓</button>
-        <button class="direction control-right" data-key="arm_right" aria-label="Arm right">→</button>
-        <button class="control-forward" data-key="arm_fwd" aria-label="Arm forward">FWD</button>
-        <button class="control-backward" data-key="arm_bwd" aria-label="Arm backward">BWD</button>
-      </div>
-      <p class="shortcut-tips" aria-label="UR5 keyboard shortcuts">
-        <span>Hold <kbd>↑ ↓ ← →</kbd> to move</span>
-        <span><kbd>]</kbd> forward · <kbd>[</kbd> backward</span>
-        <span><kbd>Alt</kbd>+<kbd>M</kbd> mode</span>
-        <span>Hold <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> for Freedrive</span>
-      </p>
-    </div>
-
-    <div class="card"><h3>FlexEndo</h3>
-      <div class="flex-readings">
-        <div>
-          <p class="reading-label" id="angle-label">Angle</p>
-          <dl class="grid" id="flex-state" aria-labelledby="angle-label"></dl>
-        </div>
-        <div class="tendon-readings">
-          <p class="reading-label" id="tendon-label">Tendons (mm)</p>
-          <dl class="grid" id="tendons" aria-labelledby="tendon-label"></dl>
-        </div>
-      </div>
-      <div class="actions control-settings">
-        <form class="limit-editor device-limits" id="flex-limit-form" novalidate>
-          <label for="flex-limit">Bend limit (°)</label>
-          <input id="flex-limit" type="number" min="30" step="1" required disabled>
-          <label for="flex-speed">Speed limit</label>
-          <select id="flex-speed" required disabled>
-            <option value="5">0.5x</option>
-            <option value="10" selected>1x</option>
-            <option value="20">2x</option>
-            <option value="50">5x</option>
-          </select>
-          <button type="submit" disabled>APPLY</button>
-        </form>
-        <div class="actions device-actions" id="flex-calibration" hidden>
-          <button id="water-spray" data-key="flex_water" title="Hold to spray water; release to stop" disabled>WATER SPRAY</button>
-          <button id="gas-spray" data-key="flex_gas" title="Hold to spray gas; release to stop" disabled>GAS SPRAY</button>
-          <button id="calibrate" onclick="calibrateFlex()">CALIBRATE</button>
-          <button id="flex-return-zero" onclick="post('/api/flex/return_zero')" aria-label="Reset Flex to saved zero" disabled>RESET</button>
-          <button id="flex-recheck" onclick="post('/api/flex/recheck_startup')" hidden>Recheck Flex inputs</button>
-        </div>
-      </div>
-      <h3 class="control-title">Flex controls</h3>
-      <div class="command-grid" id="flex-model-controls">
-        <button class="direction control-left" data-key="flex_a">A</button>
-        <button class="direction control-up" data-key="flex_w">W</button>
-        <button class="direction control-down" data-key="flex_s">S</button>
-        <button class="direction control-right" data-key="flex_d">D</button>
-        <button class="control-forward" data-key="flex_r">arc+</button>
-        <button class="control-backward" data-key="flex_f">arc−</button>
-      </div>
-      <div class="command-grid" id="flex-hardware-controls" hidden>
-        <button class="direction control-left" data-key="flex_left" aria-label="Bend left">←</button>
-        <button class="direction control-up" data-key="flex_up" aria-label="Bend up">↑</button>
-        <button class="direction control-down" data-key="flex_down" aria-label="Bend down">↓</button>
-        <button class="direction control-right" data-key="flex_right" aria-label="Bend right">→</button>
-        <button class="control-forward" data-key="flex_roll_plus" aria-label="Jog positive Flex roll" disabled>roll+</button>
-        <button class="control-backward" data-key="flex_roll_minus" aria-label="Jog negative Flex roll" disabled>roll-</button>
-      </div>
-      <p class="shortcut-tips" aria-label="FlexEndo keyboard shortcuts">
-        <span>Hold <kbd>W</kbd>/<kbd>S</kbd> to look up/down</span>
-        <span><kbd>A</kbd>/<kbd>D</kbd> left/right</span>
-        <span id="flex-roll-shortcut" hidden><kbd>R</kbd>/<kbd>F</kbd> roll +/−</span>
-      </p>
-    </div>
-
-    <div class="motion-plots">
-      <figure class="motion-plot" id="rcm-plot" data-available="false">
-        <figcaption>UR5 RCM tip</figcaption>
-        <div class="plot-field" aria-hidden="true">
-          <div class="plot-ring"></div><div class="plot-tip" hidden></div>
-        </div>
-        <div class="status plot-reading">Tilt —</div>
-        <div class="status" id="rcm-insertion">Insertion —</div>
-      </figure>
-      <figure class="motion-plot" id="flex-plot" data-available="false">
-        <figcaption>FlexEndo</figcaption>
-        <div class="plot-field" aria-hidden="true">
-          <div class="plot-ring"></div><div class="plot-roll" hidden></div><div class="plot-tip" hidden></div>
-        </div>
-        <div class="status plot-reading">Bend —</div>
-        <div class="status plot-roll-reading roll-label">Roll —</div>
-      </figure>
-    </div>
-    <section class="card console" aria-labelledby="console-heading">
-      <div class="console-heading">
-        <h3 id="console-heading">Console</h3>
-        <div class="recording-controls">
-          <div id="recording-status" class="status" role="status">Checking recording status…</div>
-          <button id="record" type="button" aria-pressed="false" title="Record · Alt+R" aria-keyshortcuts="Alt+r" disabled>RECORD</button>
-        </div>
-      </div>
-      <div class="console-output" id="console-output" role="log" aria-labelledby="console-heading" tabindex="0"></div>
-      <p class="shortcut-tips" aria-label="Recording keyboard shortcut">
-        <span><kbd>Alt</kbd>+<kbd>R</kbd> start/stop recording</span>
-        <span><a href="/viewer" target="_blank" rel="noopener">Open recording viewer</a></span>
-      </p>
-    </section>
-  </div>
-</section>
-
-<section class="panel scope-panel" aria-labelledby="scope-heading">
-  <h2 id="scope-heading" class="sr-only">SCOPE</h2>
-  <div class="scope-content">
-<section class="panel camera-panel" aria-label="Camera view">
-  <div class="camera-stage">
-    <div class="camera">
-      <img id="camera-feed" alt="Live SCOPE camera with perception overlays">
-      <section class="panel stage-panel" id="surgical-stage" aria-labelledby="stage-heading" data-inactive="true">
-        <div class="panel-scroll">
-          <details class="card stage-recognition" open>
-            <summary><h3 id="stage-heading" class="scope-subheading">Surgical stage</h3></summary>
-            <div id="stage-content" aria-disabled="true">
-              <p id="stage-status" class="stage-status" role="status">Inactive in Test mode</p>
-              <ul id="stage-rail" class="stage-rail" aria-label="Surgical stages"></ul>
-              <p id="stage-context" class="stage-context">Elapsed / statistical duration (seconds).</p>
-            </div>
-          </details>
-        </div>
-      </section>
-      <section class="panel performance-panel" id="hardware-performance" aria-labelledby="performance-heading">
-        <div class="panel-scroll">
-          <details class="card performance-card" open>
-            <summary id="performance-heading">Performance</summary>
-            <p id="performance-status" class="stage-context" role="status">Connecting to server PC…</p>
-            <div class="performance-metrics" role="group" aria-label="Performance chart metric">
-              <button type="button" data-performance-metric="cpu" aria-pressed="true">CPU<strong id="performance-cpu">—</strong></button>
-              <button type="button" data-performance-metric="ram" aria-pressed="false">RAM<strong id="performance-ram">—</strong></button>
-              <button type="button" data-performance-metric="gpu" aria-pressed="false">GPU<strong id="performance-gpu">—</strong></button>
-              <button type="button" data-performance-metric="mqtt" aria-pressed="false">MQTT latency<strong id="performance-mqtt">—</strong></button>
-            </div>
-            <div class="performance-plot">
-              <div class="performance-axis"><span>100%</span><span>0%</span></div>
-              <svg id="performance-chart" viewBox="0 0 240 90" preserveAspectRatio="none" role="img" aria-label="CPU usage over the last 60 seconds">
-                <path class="performance-grid" d="M0 1H240 M0 45H240 M0 89H240"/>
-                <g id="performance-lines"></g>
-              </svg>
-            </div>
-            <div class="performance-times"><span>60s ago</span><span>Now</span></div>
-            <ul id="performance-legend" class="performance-legend" aria-label="Chart series and current usage"></ul>
-            <p id="performance-detail" class="stage-context"></p>
-            <p id="performance-note" class="stage-context">CPU components use a share of the whole CPU.</p>
-          </details>
-        </div>
-      </section>
-      <button id="distortion-toggle" class="camera-distortion" type="button" aria-pressed="false" disabled title="Waiting for camera calibration">ORIGINAL</button>
-      <span id="perception-mode-label" class="camera-mode">Test · boxes</span>
-    </div>
-  </div>
-  <div id="camera-zoom-controls" class="camera-zoom" role="group" aria-label="Camera zoom">
-    <div class="zoom-presets" aria-label="Zoom presets">
-      <button type="button" data-zoom="1" aria-pressed="true">1x</button>
-      <button type="button" data-zoom="1.5" aria-pressed="false">1.5x</button>
-      <button type="button" data-zoom="2" aria-pressed="false">2x</button>
-    </div>
-    <div class="zoom-slider">
-      <label for="camera-zoom">Zoom <output id="camera-zoom-ratio" for="camera-zoom">1x</output></label>
-      <input id="camera-zoom" type="range" min="1" max="2" step="0.001" value="1" aria-valuetext="1x">
-    </div>
-    <div class="zoom-actions">
-      <button id="zoom-in" type="button" title="Hold to zoom in · =" aria-keyshortcuts="=">ZOOM IN</button>
-      <button id="zoom-out" type="button" title="Hold to zoom out · −" aria-keyshortcuts="-" disabled>ZOOM OUT</button>
-    </div>
-  </div>
-  <p class="shortcut-tips" aria-label="Camera keyboard shortcuts">
-    <span>Hold <kbd>=</kbd> to zoom in · <kbd>-</kbd> to zoom out</span>
-  </p>
-  <div class="status-bar system-groups" aria-label="System status" role="group">
-    <section><h3>FlexEndoRobo</h3><dl>
-      <div class="status-chip" id="flex-connection"><dt>Flex</dt><dd>—</dd></div>
-      <div class="status-chip" id="arm-status"><dt>Arm</dt><dd>—</dd></div>
-      <div class="status-chip" id="motion-status"><dt>Motion</dt><dd>—</dd></div>
-    </dl></section>
-    <section><h3>ScrubNurseRobo</h3><dl>
-      <div class="status-chip" id="scrub-arm"><dt>Arm</dt><dd>—</dd></div>
-      <div class="status-chip" id="scrub-motion"><dt>Motion</dt><dd>—</dd></div>
-    </dl></section>
-    <dl><div class="status-chip" id="llm-status"><dt>LLM</dt><dd>—</dd></div></dl>
-    <dl><div class="status-chip" id="scope-status"><dt>SCOPE</dt><dd>—</dd></div></dl>
-    <dl><div class="status-chip" id="comm-status"><dt>COMM</dt><dd>—</dd></div></dl>
-  </div>
-</section>
-  </div>
-</section>
-
-<aside class="panel category-panel" id="interaction-panel" aria-labelledby="categories-heading">
-  <h2 id="categories-heading" class="sr-only">Vision-Language Interaction</h2>
-  <div class="panel-scroll">
-    <section class="card llm-card" aria-labelledby="llm-heading">
-      <div class="task-heading llm-heading">
-        <h3 id="llm-heading">LLM</h3>
-        <div class="llm-actions">
-          <span id="llm-load-time" title="ASR and LLM model loading time">Loading…</span>
-          <button id="listen" type="button" aria-pressed="false" aria-keyshortcuts="Alt+l" title="Toggle speech task triggering · Alt+L">LISTEN</button>
-        </div>
-      </div>
-      <p id="llm-trigger" class="llm-trigger" role="status">Last voice trigger: none</p>
-      <div id="llm-output" class="llm-output" role="log" aria-label="Speech recognition" tabindex="0"></div>
-      <p class="shortcut-tips"><span><kbd>Alt</kbd>+<kbd>L</kbd> toggle listening</span></p>
-    </section>
-    <section class="card" aria-labelledby="tasks-heading">
-      <div class="task-heading">
-        <h3 id="tasks-heading">Tasks</h3>
-        <dl class="task-state"><div class="status-chip" id="task-status" role="status"><dt>FlexEndo</dt><dd>—</dd></div></dl>
-      </div>
-      <div class="task-options" id="task-options" role="group" aria-label="Tasks"></div>
-      <p class="shortcut-tips" aria-label="Task keyboard shortcut">
-        <span><kbd>I</kbd> request both stops · Water/air 3 s</span>
-      </p>
-      <div class="scrub-heading">
-        <h4>Scrub Nurse</h4>
-        <select id="scrub-tool" aria-label="Instrument for Grab or Give" disabled>
-          <option value="">Select instrument</option>
-        </select>
-      </div>
-      <div class="task-options" id="scrub-options" role="group" aria-label="Scrub Nurse tasks">
-        <button type="button" data-scrub="1" disabled>1 · Reset</button>
-        <button type="button" data-scrub="17" disabled>17 · Grab</button>
-        <button type="button" data-scrub="18" disabled>18 · Give</button>
-      </div>
-      <p class="status" id="scrub-result" role="status">Waiting for gateway</p>
-      <p class="status" id="scrub-stop" role="alert" hidden></p>
-      <p class="task-help">Give grabs, then delivers. INTERRUPT requests both stops. The original Scrub Nurse controller does not support remote STOP.</p>
-    </section>
-    <section class="card" aria-labelledby="yolo-heading">
-      <div class="task-heading">
-        <h3 id="yolo-heading">YOLO</h3>
-        <div class="yolo-actions">
-          <button id="flow-toggle" type="button" aria-pressed="true" title="Flow refinement enabled">FLOW</button>
-          <button id="tracking" type="button" aria-pressed="false" title="Task 16 · Track selected category · Alt+T" aria-keyshortcuts="Alt+t" disabled>16 · TRACKING</button>
-        </div>
-      </div>
-      <div class="category-options" id="category-options" role="group" aria-label="YOLO categories"></div>
-      <p class="shortcut-tips" aria-label="YOLO keyboard shortcut">
-        <span><kbd>Alt</kbd>+<kbd>T</kbd> start/stop tracking</span>
-      </p>
-    </section>
-  </div>
-</aside>
-</main>
-
-<script src="/static/stage.js"></script>
-<script src="/static/status.js"></script>
-<script src="/static/performance.js"></script>
-<script src="/static/distortion.js"></script>
-<script src="/static/dashboard.js"></script>
-<script src="/static/llm.js"></script>
-<script src="/static/keyboard.js"></script></body></html>
+  </footer>
+  <datalist id="arm-presets"><option value="10"><option value="20"><option value="30"></datalist>
+  <datalist id="flex-presets"><option value="30"><option value="60"><option value="90"></datalist>
+  <script src="/static/stage.js"></script>
+  <script src="/static/status.js"></script>
+  <script src="/static/performance.js"></script>
+  <script src="/static/distortion.js"></script>
+  <script src="/static/dashboard.js"></script>
+  <script src="/static/keyboard.js"></script>
+  <script src="/static/llm.js"></script>
+</body>
+</html>

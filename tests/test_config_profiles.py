@@ -12,6 +12,45 @@ from utilities.config import load_flex_endo_settings, load_device_profile
 
 
 class DeviceProfileTests(unittest.TestCase):
+    def test_mqtt_anonymous_gateway_requires_a_boolean(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            local = json.loads((ROOT / 'config/flex-endo.example.json').read_text())
+            path = directory / 'flex-endo.local.json'
+            self.assertIs(local['mqtt'].pop('allow_anonymous'), False)
+            path.write_text(json.dumps(local))
+            self.assertIsNone(load_flex_endo_settings(directory).allow_anonymous)
+            for flag in (True, False, 'false', 1, None):
+                with self.subTest(flag=flag):
+                    local['mqtt']['allow_anonymous'] = flag
+                    path.write_text(json.dumps(local))
+                    if type(flag) is bool:
+                        defaults = load_flex_endo_settings(directory).app_defaults()
+                        self.assertIs(defaults['mqtt_allow_anonymous'], flag)
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'mqtt.allow_anonymous'):
+                            load_flex_endo_settings(directory)
+
+    def test_microphone_profile_and_legacy_defaults(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            local = json.loads((ROOT / 'config/flex-endo.example.json').read_text())
+            path = directory / 'flex-endo.local.json'
+            voice = local['voice']
+            voice.pop('dual_mic')
+            voice.pop('reference_microphone')
+            path.write_text(json.dumps(local))
+            self.assertFalse(load_flex_endo_settings(directory).dual_mic)
+            voice.update(dual_mic=True, microphone='Headset', reference_microphone='Room')
+            path.write_text(json.dumps(local))
+            defaults = load_flex_endo_settings(directory).app_defaults()
+            self.assertTrue(defaults['dual_mic'])
+            self.assertEqual(defaults['reference_microphone'], 'Room')
+            voice.update(dual_mic='false')
+            path.write_text(json.dumps(local))
+            with self.assertRaisesRegex(ValueError, 'dual_mic'):
+                load_flex_endo_settings(directory)
+
     def test_flex_endo_example_supplies_app_and_launcher_defaults(self):
         settings = load_flex_endo_settings()
 

@@ -1,7 +1,7 @@
 # CRF integration
 
-This vendor directory incorporates the supplied StreamingCommand V25 release
-(`20261130-v25`). Its upstream package version remains `0.1.1`.
+This directory vendors StreamingCommand `0.2.0` from commit `e489de6`
+with the `20261213-streamingcommand` release settings.
 [UPSTREAM_PROVENANCE.json](UPSTREAM_PROVENANCE.json) records the SHA-256 of each
 supplied upstream file before CRF patches. The older
 [source provenance](src/streamingcommand/assets/SOURCE_PROVENANCE.json) is retained
@@ -25,7 +25,9 @@ as historical attribution, not as hashes of the current patched runtime.
   recordings.
 
 CRF passes the same microphone input to its recorder and to the SDK session's
-`stream()` method. The session stays open until outstanding dispatch jobs settle,
+`stream()` method. In dual mode the stream consumes timestamped
+primary frames and a separate input task sends reference frames through
+`feed_reference()`. Both are resampled to 16 kHz and framed at 20 ms. The session stays open until outstanding dispatch jobs settle,
 so the SDK event archive retains CRF decisions and acknowledgements even when
 dashboard recording is off.
 
@@ -37,7 +39,7 @@ matches recognized Stop text and accepts resolved LLM Stop. All three paths
 request Task 0 through CRF's shared task coordinator. The adapter invalidates
 older pending dispatches, suppresses late text/LLM commands through the cutoff,
 and preserves acknowledgement of an already accepted Stop. Recognition remains
-active with LISTEN off, while every hardware Stop trigger requires LISTEN on.
+active with LISTEN off, while every spoken Stop trigger requires LISTEN on.
 
 The host records `command.stop_detected` before deciding whether each distinct
 Stop may trigger a task. A per-stream `stop_id` follows the detection through
@@ -46,9 +48,12 @@ the ASR segment ID, so early or repeated acoustic detections have separate UI
 rows and acknowledgements. The host snapshot's `last_trigger` retains the path
 and task of the most recent successful voice request.
 
-The host retains CRF's task and detector candidate vocabulary. The upstream `give`
-candidate is not a supported CRF task. CRF ships the current V25 configuration;
-upstream accuracy claims do not replace replay validation.
+The integrated dashboard retains CRF's task and detector candidate vocabulary.
+The separate [Voice Only adapter](../voice_mqtt.py) maps `grab` to grasp and
+`give` to grasp of the named tool followed by delivery after a matching confirmation. It tracks MQTT Stop separately from ordinary requests.
+Cross-segment command continuation requires matching LISTEN generations and
+task revisions for both segments. A microphone switch invalidates pending work
+and opens a new session after outstanding dispatches settle.
 
 Run the hardware-free host regressions with the `crf` environment:
 

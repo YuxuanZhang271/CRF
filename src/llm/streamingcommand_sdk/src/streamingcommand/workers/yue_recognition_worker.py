@@ -137,9 +137,9 @@ class CompactDomainAdapter:
         if active and base not in ('v15', 'mix75'):
             raise ValueError('Unknown domain model bank')
         changed = variant != self.variant
-        self.bank.select(base)
+        selection = self.bank.select(base)
         self.adapter_active = active
-        return {'variant': variant, 'changed': changed, 'cache_invalidated': changed}
+        return {**selection, 'variant': variant, 'changed': changed, 'cache_invalidated': changed}
 
 
 CHECKS = ('擠水', '褪後', '洗洗鏡頭', 'put scope', '停')
@@ -196,9 +196,12 @@ class Anchors:
                 'subsequence_neighbors': {key: [{'subsequence': float(value)}] for key, value in local.items()}}
 
 
-def fixed_bias(tokenizer, context):
+def fixed_bias(tokenizer, context, *, domain_prior=None, arbitration=None):
+    if arbitration is not None:
+        STATE['incoming'] = arbitration
+        return portable_worker.fixed_bias(tokenizer, context, domain_prior=domain_prior)
     if not context.startswith(MARKER):
-        return portable_worker.fixed_bias(tokenizer, context)
+        return portable_worker.fixed_bias(tokenizer, context, domain_prior=domain_prior)
     config = json.loads(context[len(MARKER):])
     STATE['incoming'] = config
     return portable_worker.fixed_bias(tokenizer, config['baseline_context'])
@@ -293,14 +296,19 @@ def build_engine(args):
     thinker.get_audio_features = features
 
     acceleration = None
-    if device.type == 'cuda' and os.environ.get('PHONO_YUE_GRAPH', '1') == '1':
+    graph_mode = os.environ.get('PHONO_YUE_GRAPH', '1')
+    if device.type == 'cuda' and graph_mode in ('1', 'main'):
         from asr_cuda_graph import GreedyAccelerator
-        acceleration = GreedyAccelerator(asr.model.hf_model)
+        bias_graph = asr.model.last_logit_only and os.environ.get('PHONO_NATIVE_BIAS_GRAPH') == '1'
+        acceleration = GreedyAccelerator(asr.model.hf_model, last_logit_only=asr.model.last_logit_only,
+                                         bias_graph=bias_graph)
         acceleration.warmup()
         native_generate = asr.model.generate
 
         def generate(prompts, sampling_params, use_tqdm=False):
-            can_accelerate = (STATE.get('measuring') or STATE.get('reusing')) and not sampling_params.logit_bias
+            main_decode = graph_mode == 'main' and getattr(sampling_params, 'allow_main_graph', False)
+            can_accelerate = ((main_decode or STATE.get('measuring') or STATE.get('reusing'))
+                              and (not sampling_params.logit_bias or bias_graph))
             # The graph was captured with the LoRA disabled.
             if compact_adapter and bank.adapter_active:
                 can_accelerate = False
@@ -311,8 +319,9 @@ def build_engine(args):
                 asr.model.accelerator = None
 
         asr.model.generate = generate
+        asr.model.bias_graph = bias_graph
         bank.inventory['decode_graph'] = {'capacity': acceleration.capacity,
-                                          'warmup_seconds': acceleration.warmup_seconds}
+                                          'warmup_seconds': acceleration.warmup_seconds, 'mode': graph_mode}
 
     baseline_transcribe = asr.transcribe
 
@@ -399,7 +408,8 @@ def build_engine(args):
     def transcribe(audio, context='', language=None, **kwargs):
         config = STATE.pop('incoming', None)
         if not config:
-            if restored_profile and not context.startswith('__PHONO_ACOUSTIC_PREFIX__'):
+            if (restored_profile and not kwargs.get('previous_asr_text')
+                    and not context.startswith('__PHONO_ACOUSTIC_PREFIX__')):
                 return restored_baseline(audio, context, language, kwargs)
             return baseline_transcribe(audio, context=context, language=language, **kwargs)
         if config.get('water_only'):

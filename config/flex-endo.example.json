@@ -9,6 +9,7 @@
   "mqtt": {
     "broker_host": "192.168.31.216",
     "broker_port": 1883,
+    "allow_anonymous": false,
     "heartbeat_interval_s": 30
   },
   "web": {
@@ -46,7 +47,9 @@
   },
   "voice": {
     "settings": "src/llm/settings.json",
-    "microphone": null
+    "microphone": null,
+    "dual_mic": false,
+    "reference_microphone": null
   },
   "recording": {
     "directory": "recordings",

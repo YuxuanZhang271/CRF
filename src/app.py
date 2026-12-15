@@ -27,7 +27,6 @@ from utilities.mqtt_broker.client import ScrubNurse
 from utilities.mqtt_broker.session import TOOLS
 from utilities.runtime.events import record_event
 from utilities.runtime.status import COMMAND_NAMES, Recorder, Status, app_state
-from utilities.runtime.keyboard_listener import KeyboardListener
 from utilities.runtime.tasks import (
     ARM_INTERRUPT_CONFIRM_TIMEOUT_S, DASHBOARD_CONFIRM_TIMEOUT_S,
     TASK_NAMES, TaskCoordinator, TaskExecutor, TaskState,
@@ -51,6 +50,9 @@ STATIC_ROUTES = {
     "/static/performance.js": ("performance.js", "text/javascript; charset=utf-8"),
     "/static/performance.css": ("performance.css", "text/css; charset=utf-8"),
     "/static/dashboard.css": ("dashboard.css", "text/css; charset=utf-8"),
+    "/static/platform.css": ("platform.css", "text/css; charset=utf-8"),
+    "/static/fonts/lexend-latin.woff2": ("fonts/lexend-latin.woff2", "font/woff2"),
+    "/static/fonts/libre-baskerville-latin.woff2": ("fonts/libre-baskerville-latin.woff2", "font/woff2"),
     "/static/dashboard.js": ("dashboard.js", "text/javascript; charset=utf-8"),
     "/static/theme.js": ("theme.js", "text/javascript; charset=utf-8"),
     "/static/keyboard.js": ("keyboard.js", "text/javascript; charset=utf-8"),
@@ -116,6 +118,14 @@ class _Handler(BaseHTTPRequestHandler):
             sample = monitor.snapshot() if monitor else {
                 'status': 'unavailable', 'sampled_at': None, 'error': 'Performance monitor unavailable.'}
             self._json({**sample, 'mqtt_latency': self.server.scrub.latency()})
+        elif url.path == '/api/llm/microphones':
+            if getattr(self.server, 'llm', None) is None:
+                return self._json({'error': 'Voice service disabled.'}, 503)
+            from llm.microphones import inputs
+            try:
+                self._json({'devices': inputs()})
+            except Exception as error:
+                self._json({'error': str(error)}, 503)
         elif url.path == '/api/recording':
             self._json(self.server.recorder.status())
         elif url.path in ('/api/llm', '/api/diagnostics'):
@@ -136,7 +146,7 @@ class _Handler(BaseHTTPRequestHandler):
         elif url.path == '/api/config':
             camera = self.server.camera.status()
             self._json({
-                'tasks': [{'id': i, 'label': TASK_NAMES[i]} for i in (12, *range(1, 12), 13, 14, 15)],
+                'tasks': [{'id': i, 'label': TASK_NAMES[i]} for i in (12, *range(1, 12), 13, 14, 15, 16)],
                 'scrub_tools': TOOLS,
                 'categories': camera.get('categories', []) if camera.get('scope_enabled', True) else [],
             })
@@ -194,11 +204,13 @@ class _Handler(BaseHTTPRequestHandler):
                 body['index'], body['target'], body['revision'])
             return self._json(response, code)
 
-        if self.path == '/api/llm/listen':
+        if self.path in ('/api/llm/listen', '/api/llm/microphones'):
             service = getattr(self.server, 'llm', None)
             if service is None:
                 return self._json({'error': 'ASR+LLM is disabled by the launch option.'}, 503)
             try:
+                if self.path == '/api/llm/microphones':
+                    return self._json(service.set_microphones(body.get('primary'), body.get('reference'), body.get('dual')))
                 return self._json(service.set_enabled(body.get('enabled')))
             except (ValueError, RuntimeError) as error:
                 return self._json({'error': str(error)}, 409)
@@ -207,21 +219,8 @@ class _Handler(BaseHTTPRequestHandler):
             # Serialize recording changes with task entry, including direct API calls.
             with self.server.node.control_lock:
                 if self._task_locked():
-                    return self._json({'error': 'Left-column controls require TASK 0.'}, 409)
+                    return self._json({'error': 'This control requires Task 0.'}, 409)
                 return self._recording_command(body)
-        if self.path == '/api/keyboard':
-            if (not isinstance(body.get('client'), str) or not 1 <= len(body['client']) <= 100
-                    or type(body.get('enabled')) is not bool):
-                return self._json({'error': 'Expected keyboard client and enabled flag.'}, 400)
-            task = self.server.tasks.snapshot()
-            tracking_cancel = (task['id'] == 16 and not task['error']
-                               and not self.server.stopping and not self.server.interrupting)
-            state = self.server.keyboard.poll(body['client'], body['enabled'])
-            if self._task_locked() and not tracking_cancel:
-                state['commands'] = [c for c in state['commands'] if c == 'listen']
-            elif tracking_cancel:
-                state['commands'] = [c for c in state['commands'] if c in ('listen', 'tracking')]
-            return self._json(state)
         if self.path == '/api/recording/console':
             if (not all(isinstance(body.get(key), str) for key in ('source', 'message', 'level'))
                     or len(body['message']) > 3000):
@@ -347,14 +346,14 @@ class _Handler(BaseHTTPRequestHandler):
             return self._stop_session()
         with self.server.node.control_lock:
             if self._task_locked() and not release:
-                return self._json({'error': 'Left-column controls require TASK 0. Use INTERRUPT.'}, 409)
+                return self._json({'error': 'This control requires Task 0. Use INTERRUPT.'}, 409)
 
         if self.server.relay is None and self.server.node.flex is None:
             return self._json({'error': 'Robot controls are disabled in camera preview.'}, 503)
 
         with self.server.node.control_lock:
             if self._task_locked() and not release:
-                return self._json({'error': 'Left-column controls require TASK 0. Use INTERRUPT.'}, 409)
+                return self._json({'error': 'This control requires Task 0. Use INTERRUPT.'}, 409)
             if self.server.stopping:
                 return self._json({'error': 'Control session is stopping.'}, 503)
             if self.server.interrupting and not release:
@@ -413,7 +412,7 @@ class _Handler(BaseHTTPRequestHandler):
         node = self.server.node
         with node.control_lock:
             if self._task_locked():
-                return self._json({'error': 'Left-column controls require TASK 0. Use INTERRUPT.'}, 409)
+                return self._json({'error': 'This control requires Task 0. Use INTERRUPT.'}, 409)
             if self.server.stopping:
                 return self._json({'error': 'Control session is already stopping.'}, 503)
             self.server.coordinator.begin_session_stop()
@@ -574,7 +573,8 @@ def _run_app():
             srv.diagnostics = DiagnosticLog().start()
             resources.callback(srv.diagnostics.close)
             srv.scrub = ScrubNurse(args.mqtt_broker_host, args.mqtt_broker_port,
-                                   args.mqtt_heartbeat_interval_s).start()
+                                   args.mqtt_heartbeat_interval_s,
+                                   allow_anonymous=args.mqtt_allow_anonymous).start()
             resources.callback(srv.scrub.close)
             srv.performance = PerformanceMonitor().start()
             resources.callback(srv.performance.close)
@@ -613,8 +613,6 @@ def _run_app():
             srv.executor = TaskExecutor(srv)
             srv.coordinator = TaskCoordinator(srv)
             srv.node.task_executor = srv.executor
-            srv.keyboard = KeyboardListener().start()
-            resources.callback(srv.keyboard.close)
             srv.camera.recorder = srv.recorder
             resources.callback(srv.recorder.close)
             if srv.relay is not None:
@@ -628,7 +626,8 @@ def _run_app():
                 resources.callback(relay_shutdown.set)
             srv.llm = None
             if not args.no_llm:
-                srv.llm = LLMService(srv, args.llm_config, args.microphone)
+                srv.llm = LLMService(srv, args.llm_config, args.microphone,
+                                     dual_mic=args.dual_mic, reference_microphone=args.reference_microphone)
                 resources.callback(srv.llm.close)
             # ExitStack runs in reverse. Keep control feedback alive through the
             # stop acknowledgement, then stop the node before joining speech.

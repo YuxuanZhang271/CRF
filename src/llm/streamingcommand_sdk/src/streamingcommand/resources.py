@@ -4,7 +4,7 @@ import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath
-from .config import ACOUSTIC_STOP_RESOURCE, ASR_LORA_RESOURCE, CHECKPOINTS, PUBLISHED_MODEL
+from .config import ACOUSTIC_STOP_RESOURCE, ASR_LORA_RESOURCE, ASR_OUTPUT_RESOURCE, CHECKPOINTS, PUBLISHED_MODEL
 from ._runtime.paths import ASSETS, CACHE
 
 
@@ -92,6 +92,10 @@ class ModelStore:
             for filename, expected in files.items():
                 if not _matches(path / filename, expected):
                     raise ValueError(f"Acoustic stop model missing or checksum mismatch: {path / filename}")
+        if name == ASR_OUTPUT_RESOURCE:
+            filename = "asr-scrub-output.safetensors"
+            if not _matches(path / filename, self.manifest[name]["files"][filename]):
+                raise ValueError(f"ASR output adapter missing or checksum mismatch: {path / filename}")
         if name == ASR_LORA_RESOURCE:
             for filename, expected in self.manifest[name]["files"].items():
                 if not _matches(path / filename, expected):
@@ -125,11 +129,13 @@ class ModelStore:
 
     def _manifest_spec(self, name, entry):
         spec = self.manifest.get(name)
-        if name == ACOUSTIC_STOP_RESOURCE and spec and (legacy := spec.get("legacy")):
-            if (entry.get("revision") == legacy["revision"]
-                    or entry["source"] == "local" and "variant" not in entry):
-                return legacy
-        return spec
+        if name != ACOUSTIC_STOP_RESOURCE or not spec:
+            return spec
+        revision = entry.get("revision")
+        legacy = spec.get("legacy")
+        if legacy and (revision == legacy["revision"] or entry["source"] == "local" and "variant" not in entry):
+            return legacy
+        return spec.get("published_revisions", {}).get(revision, spec)
 
     def _resolve(self, name, entry):
         """Resolve local or packaged files, or return a pinned Hugging Face model directory."""

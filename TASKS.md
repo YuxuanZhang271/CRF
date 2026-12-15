@@ -2,9 +2,11 @@
 
 来源为 `HYBRID_Voice_Commands+(1).xlsm` 的 `Voice Commands` 工作表。下表保留原表的任务顺序、口令、例句和注释。
 
-**Index 是新版清单编号。** 当前[任务协调器](src/utilities/runtime/tasks.py)和[语音映射](src/llm/mapping.py)仍使用运行时 ID 0–16。新版 Index 1（reset）对应当前 ID 12，Index 2–12 对应当前 ID 1–11。WebUI 按新版 Index 显示，Scrub Nurse 区的 1、17、18 通过 MQTT 控制远端。17 和 18 尚未接入语音。语音触发（含 Stop）仍需开启 [LISTEN](src/llm/README.md)。
+**Index 是新版清单编号。** 本机内窥镜的[任务协调器](src/utilities/runtime/tasks.py)和[语音映射](src/llm/mapping.py)仍使用运行时 ID 0–16。新版 Index 1（reset）对应当前 ID 12，Index 2–12 对应当前 ID 1–11。WebUI 按新版 Index 显示，Scrub Nurse 区的 1、17、18 通过 MQTT 控制远端。集成模式下，WebUI 和语音共用远端任务入口。说「reset」或「reset endoscope」只复位内窥镜（本机 ID 12）。说「reset scrub nurse」只请求远端复位（Index 1）。远端不可用时不会改为本机复位。语音触发（含 Stop）仍需开启 [LISTEN](src/llm/README.md)。
 
-**Task 0 的执行范围**包含本机停止和在线时的远端停止请求。WebUI 的 INTERRUPT、快捷键和已受理的语音 Stop 共用这条路径。远端回执独立显示。原版网关忙时会返回 `BUSY`，原版控制器不支持 `stop`，本机停止成功不能证明远端已停止。详见 [MQTT 行为](src/utilities/mqtt_broker/README.md#stop)。
+**[独立语音模式](src/llm/README.md#voice-only)** 通过 MQTT 发送 Index 0（stop）、1（reset scrub nurse）、17（grab 指定器械）和 18（give 指定器械）。两种模式下，17 只抓取，18 先抓取，收到匹配的成功回执后再递送。缺少器械名或器械不受支持时，17 和 18 都不会下发。下表保留原始示例，实际使用时需指定受支持的器械，例如「grab forceps」或「give me mayo scissors」。普通 scissors 不在网关支持列表中。
+
+**集成模式下 Task 0 的执行范围**包含本机停止和在线时的远端停止请求。WebUI 的 INTERRUPT、快捷键 `I` 和已受理的语音 Stop 共用这条路径。远端回执独立显示。原版网关忙时会返回 `BUSY`，原版控制器不支持 `stop`，本机停止成功不能证明远端已停止。详见 [MQTT 行为](src/utilities/mqtt_broker/README.md#stop)。
 
 | Index | Task | Voice Command | 粵語例句 | 粵英混合例句 | 中文注释 |
 | ---: | --- | --- | --- | --- | --- |

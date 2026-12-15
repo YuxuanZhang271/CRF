@@ -8,7 +8,7 @@ class AudioOverflowError(RuntimeError):
     pass
 
 
-async def microphone(device=None, *, sample_rate=None, block_ms=20, queue_seconds=5):
+async def microphone(device=None, *, sample_rate=None, block_ms=20, queue_seconds=5, timestamped=False):
     """Yield mono PCM16, including silence. An overflow fails visibly, never drops audio."""
     import sounddevice as sd
     import numpy as np
@@ -20,7 +20,7 @@ async def microphone(device=None, *, sample_rate=None, block_ms=20, queue_second
     failure = None
     stopping = False
 
-    def enqueue(pcm, status):
+    def enqueue(pcm, status, stamp):
         """Transfer one microphone block to the async queue and record overflow for the consumer."""
         nonlocal failure
         if stopping:
@@ -28,29 +28,48 @@ async def microphone(device=None, *, sample_rate=None, block_ms=20, queue_second
         if status:
             failure = AudioOverflowError(str(status))
         try:
-            queue.put_nowait(pcm)
+            queue.put_nowait((stamp, pcm))
         except asyncio.QueueFull:
             failure = AudioOverflowError("Microphone consumer is too slow; audio continuity was lost")
 
     def callback(data, frames, timing, status):
         """Copy a PortAudio input block before passing it from the audio thread to the event loop."""
-        loop.call_soon_threadsafe(enqueue, bytes(data), status)
+        # Map each device's ADC time to the same monotonic host clock.
+        stamp = 0.
+        if timestamped:
+            delay = timing.currentTime - timing.inputBufferAdcTime
+            stamp = time.monotonic() - (delay if 0 < delay < 2 else frames / sample_rate)
+        loop.call_soon_threadsafe(enqueue, bytes(data), status, stamp)
 
     stream = sd.RawInputStream(samplerate=sample_rate, channels=1, dtype="int16", device=device,
                                blocksize=round(sample_rate * block_ms / 1000), callback=callback)
     try:
+        pending = bytearray()
+        captured = emitted = 0
         stream.start()
         while True:
             if failure:
                 raise failure
-            pcm = await queue.get()
+            try:
+                stamp, pcm = await asyncio.wait_for(queue.get(), timeout=queue_seconds)
+            except asyncio.TimeoutError as exc:
+                raise AudioOverflowError("Microphone input timed out") from exc
+            # Backdate buffered resampler output, including fractional input rates.
+            origin = stamp - captured / sample_rate
+            captured += len(pcm) // 2
             if failure:
                 raise failure
             if converter:
                 wave = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
                 wave = converter.resample_chunk(wave)
                 pcm = np.rint(wave * 32768).clip(-32768, 32767).astype("<i2").tobytes()
-            if pcm:
+            if timestamped:
+                pending.extend(pcm)
+                while len(pending) >= 640:
+                    yield (origin + emitted / 16000) * 1000, bytes(pending[:640])
+                    del pending[:640]
+                    emitted += 320
+            elif pcm:
                 yield pcm
     finally:
         stopping = True

@@ -79,6 +79,7 @@ class CameraFeed:
         self._category = None
         self._revision = 0
         self._frame_id = 0
+        self._stream_fps = None
         self._latest = None
         self._observation = None
         self._raw = None  # One latest frame; inference never accumulates a backlog.
@@ -254,6 +255,7 @@ class CameraFeed:
                 "calibration_error": self._calibration_error,
                 "calibration_path": self.calibration_path,
                 "categories": category_metadata(self._mode) if self.vision_enabled else [],
+                "capture_size": self._capture_size, "stream_fps": self._stream_fps,
                 "vision_status": self._vision_state,
                 "stage": stage,
                 "ready": self._latest is not None, "error": self._error,
@@ -292,6 +294,8 @@ class CameraFeed:
 
     def _capture(self, capture):
         frame_id = 0
+        window_start = None
+        window_frames = 0
         while True:
             with self._condition:
                 if self._closed:
@@ -354,6 +358,13 @@ class CameraFeed:
             with self._condition:
                 if self._closed or revision != self._revision:
                     continue
+                if window_start is None:
+                    window_start = captured_at
+                else:
+                    window_frames += 1
+                    if captured_at - window_start >= 1:
+                        self._stream_fps = round(window_frames / (captured_at - window_start), 1)
+                        window_start, window_frames = captured_at, 0
                 self._frame_id = frame_id
                 self._latest = encoded.tobytes()
                 jpeg = self._latest

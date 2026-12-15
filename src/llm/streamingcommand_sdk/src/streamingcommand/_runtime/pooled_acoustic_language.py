@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import asyncio
-from collections import OrderedDict
+from collections import OrderedDict, deque
 import hashlib
+import time
 
 from .acoustic_language import AcousticLanguageHint
 from .startup import start_together
@@ -25,7 +26,11 @@ class PooledAcousticLanguageHint(AcousticLanguageHint):
         self._pool_lock = asyncio.Lock()
         self._cache = OrderedDict()
         self._inflight = {}
+        self._draft = None
+        self._closing_pool = False
         self.query_stats = dict(requests=0, computed=0, cache_hits=0, inflight_hits=0)
+        self.preview_stats = dict(requests=0, accepted=0, skipped=0)
+        self.classify_queue_ms = deque(maxlen=4096)
 
     def clear_cache(self):
         """Clear PCM-derived hint records without resetting ASR history."""
@@ -38,6 +43,7 @@ class PooledAcousticLanguageHint(AcousticLanguageHint):
             if self._available is not None:
                 return
             try:
+                self._closing_pool = False
                 for _ in range(self.worker_count - 1):
                     peer = AcousticLanguageHint('cpu', self.model_dir, int8=self.int8,
                         condition_english=self.condition_english,
@@ -58,14 +64,14 @@ class PooledAcousticLanguageHint(AcousticLanguageHint):
                 await self._close_workers()
                 raise
 
-    async def _compute(self, key, pcm):
+    async def _compute(self, key, pcm, with_draft):
         """Borrow one worker, save a hint in the bounded cache, and return the worker even after failure."""
+        started = time.monotonic()
         worker = await self._available.get()
+        queue_ms = (time.monotonic() - started) * 1000
         try:
-            if worker is self:
-                result = await super().classify(pcm)
-            else:
-                result = await worker.classify(pcm)
+            classify = 'classify_with_draft' if with_draft else 'classify'
+            result = await getattr(super() if worker is self else worker, classify)(pcm)
             self.query_stats['computed'] += 1
             if self.cache_size:
                 self._cache[key] = dict(result)
@@ -74,17 +80,18 @@ class PooledAcousticLanguageHint(AcousticLanguageHint):
                     self._cache.popitem(last=False)
             return result
         finally:
+            self.classify_queue_ms.append(queue_ms)
             self._available.put_nowait(worker)
             self._inflight.pop(key, None)
 
-    async def classify(self, pcm):
+    async def classify(self, pcm, *, with_draft=False):
         """Reuse identical PCM requests and shield shared inference from an individual caller's
         cancellation.
         """
-        if self._available is None:
+        if self._available is None or self._closing_pool:
             raise RuntimeError('Language pool is not ready')
         self.query_stats['requests'] += 1
-        key = (len(pcm), hashlib.sha256(pcm).digest())
+        key = (len(pcm), hashlib.sha256(pcm).digest(), with_draft)
         if key in self._cache:
             self.query_stats['cache_hits'] += 1
             self._cache.move_to_end(key)
@@ -94,7 +101,7 @@ class PooledAcousticLanguageHint(AcousticLanguageHint):
         task = self._inflight.get(key)
         reused = task is not None
         if task is None:
-            task = asyncio.create_task(self._compute(key, bytes(pcm)))
+            task = asyncio.create_task(self._compute(key, bytes(pcm), with_draft))
             self._inflight[key] = task
         else:
             self.query_stats['inflight_hits'] += 1
@@ -105,6 +112,26 @@ class PooledAcousticLanguageHint(AcousticLanguageHint):
             await task
             raise
         return {**result, 'exact_pcm_cache_hit': False, 'shared_inflight_query': reused}
+
+    async def _draft_on(self, worker, snapshot):
+        try:
+            if worker is self:
+                return await super().preview(snapshot)
+            return await worker.preview(snapshot)
+        finally:
+            self._available.put_nowait(worker)
+
+    def try_preview(self, snapshot):
+        """Start a draft only with two idle workers, leaving one for language queries."""
+        self.preview_stats['requests'] += 1
+        if (self._closing_pool or self._available is None or self._available.qsize() < 2
+                or self._inflight or (self._draft is not None and not self._draft.done())):
+            self.preview_stats['skipped'] += 1
+            return None
+        self.preview_stats['accepted'] += 1
+        worker = self._available.get_nowait()
+        self._draft = asyncio.create_task(self._draft_on(worker, snapshot))
+        return self._draft
 
     async def _close_workers(self):
         """Stop each owned language worker and reset pool availability and cache state."""
@@ -118,6 +145,10 @@ class PooledAcousticLanguageHint(AcousticLanguageHint):
     async def close(self):
         """Drain existing queries before shutting down the worker pool."""
         async with self._pool_lock:
+            self._closing_pool = True
             if self._inflight:
                 await asyncio.gather(*list(self._inflight.values()), return_exceptions=True)
+            if self._draft is not None:
+                await asyncio.gather(self._draft, return_exceptions=True)
+                self._draft = None
             await self._close_workers()

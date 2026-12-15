@@ -2,16 +2,26 @@
   "cache_dir": "../../models/llm",
   "parallel_start": true,
   "asr": {
-    "num_workers": 4,
     "backend": "native",
     "device": "auto",
-    "profile": "v25-compact-lora"
+    "profile": "v25-compact-lora",
+    "preview_mode": "cpu_draft",
+    "vad_source": "webrtc",
+    "vad_relative_drop_db": 14,
+    "vad_relative_confirm_frames": 16,
+    "vad_relative_residual_onset": false,
+    "adaptive_quiet_endpoint": false,
+    "incomplete_pause_hold_ms": 0,
+    "num_workers": 4
   },
   "command": {
-    "num_workers": 4,
-    "model": "clarification-calibrated",
+    "model": "clarification-joint-v621",
     "device": "auto",
     "recognition_logic": "original",
+    "parse_partials": false,
+    "incomplete_turn_hold_ms": 2000,
+    "acoustic_stop_backend": "zipformer",
+    "use_cuda_graphs": false,
     "candidates": {
       "I": [
         "track",
@@ -25,7 +35,9 @@
         "zoom in",
         "zoom out",
         "spray water",
-        "spray air"
+        "spray air",
+        "grab",
+        "give"
       ],
       "T": [
         "liver",
@@ -66,7 +78,13 @@
         "suture",
         "falciform ligament",
         "hemoloc applier",
-        "blood pool"
+        "blood pool",
+        "surgical clip",
+        "forceps",
+        "laparoscopic scissors",
+        "mayo scissors",
+        "scrub nurse",
+        "endoscope"
       ],
       "P": [
         "forward",
@@ -78,10 +96,12 @@
         "down"
       ]
     },
-    "use_cuda_graphs": false,
-    "acoustic_stop": true,
-    "acoustic_stop_backend": "zipformer"
+    "num_workers": 4,
+    "acoustic_stop": true
   },
+  "interval_ms": 800,
+  "endpoint_ms": 240,
+  "max_segment_ms": 16000,
   "models": {
     "asr": {
       "source": "huggingface",
@@ -121,19 +141,25 @@
       "revision": "56d26ecd59198d7a932c44fbf776465e10d6749a",
       "subfolder": "releases/20261130-v25/asr-yue-assets"
     },
-    "clarification-calibrated": {
+    "asr-output": {
+      "source": "huggingface",
+      "url": "https://huggingface.co/humoiww/PhonoCommand-ASR",
+      "revision": "3b2edf4958a191a78f0ac8ac53d8e378c6633af1",
+      "subfolder": "releases/20261213-streamingcommand/asr-output"
+    },
+    "clarification-joint-v621": {
       "source": "huggingface",
       "url": "https://huggingface.co/humoiww/PhonoCommand-LLM-0.8B",
-      "revision": "ea54076e5c0c4057f9e2b33eb7fbc02ac499284b",
-      "subfolder": "releases/20261130-v25/clarification-calibrated",
-      "expected_step": 336
+      "revision": "bdb23b205110181cb9fded0ab988bc7bec8bed0e",
+      "subfolder": "releases/20261213-streamingcommand/clarification-joint-v621",
+      "expected_step": 1631
     },
     "acoustic-stop": {
       "source": "huggingface",
       "url": "https://huggingface.co/humoiww/PhonoCommand-Stop-KWS",
-      "revision": "261a0fcdce6c572eed73aa7c3a11f8f07d20f534",
-      "subfolder": "releases/20261130-v25/timing-blend-25",
-      "variant": "timing-blend-25"
+      "revision": "327efefd573210df0bb0b375baee4b33bd8b7dc1",
+      "subfolder": "releases/20261213-streamingcommand/endoscope-320r",
+      "variant": "endoscope-320r"
     }
   },
   "recording": {

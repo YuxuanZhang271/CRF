@@ -115,7 +115,7 @@
     $('seek').value=String(cursor);$('clock').textContent=`${format(cursor)} / ${format(duration)}`;
     const state=at(data.states,cursor),robot=state?.robot||{},flex=robot.flex_hardware||{};
     const task=robot.task;
-    readings('state',[['Task',task?`${task.id} · ${task.name}`:'—'],['Phase',task?.phase],['ARM',robot.joints_received?'Connected':'Unavailable'],['Flex',flex.connected?'Connected':'Unavailable'],['Bend',flex.bend??robot.flex_theta_total_deg],['Roll',flex.roll??robot.flex_base_yaw],['Tracking',flex.tracking_state],['Camera',state?.camera?.ready?'Ready':'Unavailable']]);
+    readings('state',[['Task',task?`${dashboardIndex(task.id)} · ${task.name}`:'—'],['Phase',task?.phase],['ARM',robot.joints_received?'Connected':'Unavailable'],['Flex',flex.connected?'Connected':'Unavailable'],['Bend',flex.bend??robot.flex_theta_total_deg],['Roll',flex.roll??robot.flex_base_yaw],['Tracking',flex.tracking_state],['Camera',state?.camera?.ready?'Ready':'Unavailable']]);
     const chips=systemStatus(robot);
     for(const [id,label,chip] of [
       ['replay-arm','ARM',chips['arm-status']],['replay-flex','FLEX',chips['flex-connection']],

@@ -2,23 +2,11 @@
 
 
 
-该协议采用基于DDS的“客户端-发送端“通信，通过订阅特定topic完成    双机械臂<------>Broker<------>语音模块     的通信
-
-当前先用同一局域网Xiaomi_94007联调，设备初始化接入该Broker地址以及端口：**192.168.31.216:1883**
-
-并每隔30s通过各自的心跳topic发布一条心跳，以告知Broker该设备的存活状态，可以先用mqttx软件进行可视化通信测试。
-
-以下是json包的字段说明，时间戳和uuid由python/C的功能包生成。
-
-
-
-机械臂2的协议需要做进一步补充和更改，详见example和模版。
-
-
+两台机械臂与上位机通过 MQTT Broker 交换 JSON 报文，ROS 2 在各设备内部传递控制和传感器消息。联调地址以部署配置为准，历史示例为 `192.168.31.216:1883`。每端连接或重连后立即发送心跳，此后每 30 秒发送一次。
 
 ## 字段说明
 
-指令、查询和回包使用 `QoS=1`，心跳使用 `QoS=0` 和 `retain=false`。
+指令、查询和回包使用 `QoS=1`，心跳使用 `QoS=0`。全部设 `retain=false`。
 
 | 字段 | 作用 |
 |---|---|
@@ -27,8 +15,9 @@
 | `timestamp` | 首次生成报文时的 Unix 毫秒 |
 | `sequenceId` | 上位机按设备递增的日志序号，回包和查询沿用原指令值。心跳使用独立的 `uint32` 序号，进程重启时可归零 |
 | `data.requestId` | 每条新指令的 UUID。同一设备上重发、查询和回包沿用原值，网关据此去重 |
-| `data.ttlMs` | 指令和查询的有效期，单位毫秒。指令首次派发前校验 |
-| `body.action` | 动作名。`move_to_startup_pose` 回原位，`grasp` 抓取，`deliver` 递送当前持械，`look_down` 朝下查看 |
+| `data.taskId` | Voice Only 附加的任务编号，0 停止、1 回原位、17 抓取、18 抓取后递送。18 的两条指令使用不同的 `requestId` 和 `sequenceId`。网关仍按动作执行，按请求 ID 去重，无需回传任务编号 |
+| `data.ttlMs` | 指令和查询的有效期，单位毫秒。普通指令首次派发前校验，已送达的有效 STOP 例外 |
+| `body.action` | 动作名。`move_to_startup_pose` 回原位，`stop` 停止运动，`grasp` 抓取，`deliver` 递送当前持械，`look_down` 朝下查看 |
 | `body.target` | `grasp` 填工具标识，其余示例填 `null` |
 | `body.params` | 可选的动作参数对象，省略时为 `{}`。查询的 `body` 填 `{}` |
 | `body.eventSeq` | 任务状态序号，从 1 递增。上位机以较大的序号更新任务状态 |
@@ -84,6 +73,128 @@ Broker 按有效心跳的接收时间计时。首次收到前显示「等待心�
   "body": {}
 }
 ```
+
+<a id="stop"></a>
+
+## 机械臂 1 · STOP
+
+> 本节规定新版协议。集成 WebUI、Voice Only 和 [Broker 控制台](../../utilities/mqtt_broker/standalone/README.md)已支持发送。仓库中的旧版 ROS 网关仍有忙碌和过期限制，控制节点尚未实现 STOP。联调前需确认 Ubuntu 端版本。
+
+有效 STOP 优先受理，不受任务忙、普通队列已满或动作 TTL 限制。停止运动，取消后续步骤，不主动松爪。
+
+**下发** `/device/scrub-nurse/v1/command`
+
+```json
+{
+  "Device": "scrub-nurse",
+  "type": "Command",
+  "timestamp": 1796536799500,
+  "sequenceId": 10,
+  "data": {"requestId": "f581fe5c-5603-4615-b4ae-9ae8952c880f", "ttlMs": 5000},
+  "body": {"action": "stop", "target": null}
+}
+```
+
+**受理回包** `/device/scrub-nurse/v1/response`
+
+```json
+{
+  "Device": "scrub-nurse",
+  "type": "Response",
+  "timestamp": 1796536799510,
+  "sequenceId": 10,
+  "data": {"requestId": "f581fe5c-5603-4615-b4ae-9ae8952c880f"},
+  "body": {
+    "action": "stop",
+    "eventSeq": 1,
+    "state": "ACCEPTED",
+    "code": "OK",
+    "message": "已受理停止请求",
+    "result": {}
+  }
+}
+```
+
+**执行中回包** `/device/scrub-nurse/v1/response`
+
+```json
+{
+  "Device": "scrub-nurse",
+  "type": "Response",
+  "timestamp": 1796536799520,
+  "sequenceId": 10,
+  "data": {"requestId": "f581fe5c-5603-4615-b4ae-9ae8952c880f"},
+  "body": {
+    "action": "stop",
+    "eventSeq": 2,
+    "state": "RUNNING",
+    "code": "OK",
+    "message": "正在取消运动并核对关节反馈",
+    "result": {}
+  }
+}
+```
+
+**终态回包** `/device/scrub-nurse/v1/response`
+
+```json
+{
+  "Device": "scrub-nurse",
+  "type": "Response",
+  "timestamp": 1796536799820,
+  "sequenceId": 10,
+  "data": {"requestId": "f581fe5c-5603-4615-b4ae-9ae8952c880f"},
+  "body": {
+    "action": "stop",
+    "eventSeq": 3,
+    "state": "SUCCEEDED",
+    "code": "OK",
+    "message": "已确认停稳",
+    "result": {
+      "stopped": true,
+      "motion_state": "STOPPED",
+      "feedbackStampNs": 1796536799810000000,
+      "maxVelocityRadS": 0.008,
+      "settledMs": 206,
+      "canceledRequestId": null,
+      "canceledGoalIds": []
+    }
+  }
+}
+```
+
+**停稳条件** 控制器确认取消，活动目标均已结束。默认要求六轴速度绝对值均 ≤ 0.02 rad/s，持续 ≥ 0.2 秒，反馈距今 ≤ 0.25 秒。
+
+> **4 秒内未确认停稳** 则返回 `UNKNOWN / STOP_UNCONFIRMED`。原任务取消不代表已停稳。软件 STOP 不能替代实体急停。
+
+<details>
+<summary>查看未确认回包与重试规则</summary>
+
+**未确认回包** `/device/scrub-nurse/v1/response`
+
+```json
+{
+  "Device": "scrub-nurse",
+  "type": "Response",
+  "timestamp": 1796536803550,
+  "sequenceId": 10,
+  "data": {"requestId": "f581fe5c-5603-4615-b4ae-9ae8952c880f"},
+  "body": {
+    "action": "stop",
+    "eventSeq": 3,
+    "state": "UNKNOWN",
+    "code": "STOP_UNCONFIRMED",
+    "message": "未确认停稳，请核查控制器和关节反馈",
+    "result": {"stopped": null}
+  }
+}
+```
+
+- 未确认时拦截普通运动，允许查询和新 STOP。迟到的停稳确认可更新结果。
+- 新 STOP 使用新 UUID。原 ID 重发只回放最新回包。原任务与 STOP 分别查询。
+- 已发往 Arduino 的动作无法撤销。SQLite 写入失败时只在内存保留回包。
+
+</details>
 
 ## 机械臂 1 · 回原位
 

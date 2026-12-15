@@ -16,14 +16,16 @@ class Element {
   }
   remove() { this.parent.children.splice(this.parent.children.indexOf(this), 1); }
   setAttribute() {}
-  addEventListener() {}
+  addEventListener(name, handler) { this[name] = handler; }
+  replaceChildren(...children) { this.children = children; }
+  add(option) { this.children.push(option); }
   get childElementCount() { return this.children.length; }
   get firstElementChild() { return this.children[0]; }
   get firstChild() { return this.children[0]; }
   get lastChild() { return this.children.at(-1); }
 }
 
-async function render(events, state = {}) {
+async function render(events, state = {}, overrides = {}) {
   const elements = new Map();
   const document = {
     getElementById(id) {
@@ -33,16 +35,65 @@ async function render(events, state = {}) {
     createElement: () => new Element(),
   };
   const errors = [];
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/utilities/ui/llm.js'), 'utf8'), {
+  document.getElementById('mic-reference').parentElement = new Element();
+  const scripts = ['status.js', 'llm.js'].map(file =>
+    fs.readFileSync(path.join(__dirname, '../src/utilities/ui', file), 'utf8'));
+  vm.runInNewContext(scripts.join('\n'), {
     document, Date, AbortSignal, stopping: false, sessionStopped: true,
-    setStatusChip() {}, speechStatus: () => ({label: 'Listening', tone: 'ready'}),
+    setStatusChip() {},
     writeOutput: (...args) => errors.push(args),
     fetch: async () => ({ok: true, json: async () => ({enabled: true, phase: 'listening', events, sequence: events.length, ...state})}),
+    ...overrides,
   });
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(errors, []);
-  return {output: elements.get('llm-output'), trigger: elements.get('llm-trigger')};
+  return {output: elements.get('llm-output'), trigger: elements.get('llm-trigger'), elements};
 }
+
+test('microphone panel resolves profile names with the configured host API', async () => {
+  const {elements} = await render([], {}, {
+    sessionStopped: false, setTimeout() {},
+    Option: class { constructor(text, value) { Object.assign(this, {text, value}); } },
+    fetch: async url => {
+      const devices = ['MME', 'Windows WASAPI'].flatMap((host, i) =>
+        ['BY-V4', 'Realtek(R) Audio'].map((name, j) => ({id: 2 * i + j, name: 'Microphone (' + name + ')', host})));
+      return {ok: true, json: async () => url.endsWith('/microphones') ? {devices} :
+        {enabled: false, phase: 'ready', microphones: {version: 0, primary: 'BY-V4 Windows WASAPI',
+          reference: 'Realtek(R) Audio Windows WASAPI', dual: true, status: 'Dual mic', primary_silent: true}}};
+    },
+  });
+  assert.match(elements.get('mic-status').textContent, /No primary signal/);
+  assert.equal(elements.get('mic-status').dataset.warning, 'true');
+  assert.equal(elements.get('mic-primary').value, '2');
+  assert.equal(elements.get('mic-reference').value, '3');
+  assert.equal(elements.get('mic-mode').value, 'dual');
+});
+
+test('microphone panel applies two distinct host inputs without changing LISTEN', async () => {
+  const posts = [];
+  const {elements} = await render([], {}, {
+    sessionStopped: false, setTimeout() {},
+    Option: class { constructor(text, value) { Object.assign(this, {text, value}); } },
+    fetch: async (url, options) => {
+      if (options.method === 'POST') posts.push([url, JSON.parse(options.body)]);
+      const devices = [0, 1].map(id => ({id, name: 'Input ' + id, host: 'Test'}));
+      return {ok: true, json: async () => url.endsWith('/microphones') ? {devices} :
+        {enabled: true, phase: 'listening', microphones: {version: 0, primary: 0, dual: false, status: 'Single mic'}}};
+    },
+  });
+  const mic = elements.get('mic-controls'), ref = elements.get('mic-reference');
+  assert.equal(ref.parentElement.hidden, true);
+  elements.get('mic-mode').value = 'dual';
+  ref.value = '0';
+  mic.change();
+  assert.equal(ref.parentElement.hidden, false);
+  assert.equal(elements.get('mic-apply').disabled, true);
+  ref.value = '1';
+  mic.change();
+  assert.equal(elements.get('mic-apply').disabled, false);
+  await elements.get('mic-apply').click();
+  assert.deepEqual(posts, [['/api/llm/microphones', {primary: 0, reference: 1, dual: true}]]);
+});
 
 for (const [stopPath, label] of [['audio', 'Audio'], ['text', 'Text'], ['llm', 'LLM']]) {
   test(`${label} Stop is visible before any transcript`, async () => {
@@ -117,4 +168,20 @@ test('last trigger survives an empty event poll and pending stops remain explici
     {type: 'command.dispatch', stop_path: 'llm', stop_id: 1, stream_id: 1, segment_id: 0, result: {ok: true, pending: true}},
   ]);
   assert.equal(output.firstChild.lastChild.textContent, 'LLM STOP · Task 0 requested · Stop acknowledgement pending');
+});
+
+test('remote Reset is queued as Scrub Nurse task 1, never local forward', async () => {
+  const remote = {task_id: 1, remote: true};
+  const {trigger, output} = await render([
+    {type: 'transcript.final', segment_id: 1, text: 'Reset scrub nurse.'},
+    {type: 'command.final', segment_id: 1, status: 'EXECUTE', slots: {I: 'reset', T: 'scrub nurse'}},
+    {type: 'command.dispatch', segment_id: 1, ...remote, result: {ok: true}},
+  ], {last_trigger: {path: 'llm', ...remote}});
+  assert.equal(trigger.textContent, 'Last voice trigger: LLM · Scrub Nurse Task 1');
+  assert.match(output.firstChild.lastChild.textContent, /Scrub Nurse Task 1 queued/);
+});
+
+test('the voice panel uses the same Reset index as the task buttons', async () => {
+  const {trigger} = await render([], {last_trigger: {path: 'llm', task_id: 12, task_name: 'Reset'}});
+  assert.equal(trigger.textContent, 'Last voice trigger: LLM · Task 1 (Reset)');
 });

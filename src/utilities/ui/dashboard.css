@@ -290,3 +290,12 @@ button.interrupt{background:var(--warning-fill);color:var(--on-warning)}button.i
   font:10px/1.4 system-ui,sans-serif;min-height:0}
 .camera-distortion[aria-pressed="true"]{border-color:var(--hi);color:var(--hi)}
 .camera>.camera-mode{top:auto;bottom:10px;right:10px}
+
+#mic-controls{min-width:0;margin:0;padding:5px 7px 7px;border:1px solid var(--edge);border-radius:6px;font-size:11px;color:var(--dim)}
+#mic-controls legend{padding:0 4px}
+#mic-controls label:not([hidden]){display:grid;grid-template-columns:64px minmax(0,1fr);align-items:center;margin-top:5px}
+#mic-controls select{min-width:0;max-width:100%;font:12px system-ui;background:var(--card);color:var(--fg);border:1px solid var(--edge);border-radius:4px;padding:4px}
+.mic-row{display:flex;align-items:center;gap:6px}
+#mic-status{flex:1;overflow-wrap:anywhere}
+#mic-status[data-warning=true]{color:var(--gold)}
+#mic-apply{padding:5px 9px;font-size:11px}

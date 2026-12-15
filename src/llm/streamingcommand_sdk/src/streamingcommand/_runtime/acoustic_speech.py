@@ -104,6 +104,12 @@ class AcousticSpeechEvidence:
                 await task
                 raise
 
+    def stream(self, onset_threshold, *, base_vad=None):
+        """Share the CPU weights and start a new, independent recurrent side-chain."""
+        if not self.is_loaded:
+            raise RuntimeError('Acoustic speech helper is not ready')
+        return StreamingSileroVAD(self._model, onset_threshold, base_vad)
+
     async def close(self):
         """Release the ONNX session and shut down the dedicated inference executor."""
         async with self._lock:
@@ -111,3 +117,47 @@ class AcousticSpeechEvidence:
             if self._executor is not None:
                 self._executor.shutdown(wait=True)
                 self._executor = None
+
+
+class StreamingSileroVAD:
+    """Adapt causal 512-sample ONNX steps to the segmenter's 320-sample frames."""
+
+    def __init__(self, model, onset_threshold, base_vad=None):
+        self._model = model
+        self._input = np.zeros((1, 576), dtype=np.float32)
+        self._inputs = {'input': self._input, 'state': np.zeros((2, 1, 128), np.float32),
+                        'sr': np.array(16000, dtype=np.int64)}
+        self._filled = 0
+        self._active = False
+        self._onset = onset_threshold
+        self._continuation = max(.15, onset_threshold - .15)
+        self._base = base_vad
+        self.probability = 0.
+
+    def set_active(self, active):
+        self._active = active
+
+    def is_speech(self, pcm, sample_rate):
+        if sample_rate != 16000 or len(pcm) != 640:
+            raise ValueError('Streaming Silero requires 20 ms frames of 16 kHz PCM16')
+        samples = np.frombuffer(pcm, dtype='<i2')
+        split = min(len(samples), 512 - self._filled)
+        offset = 64 + self._filled
+        np.multiply(samples[:split], 1 / 32768., out=self._input[0, offset:offset + split])
+        self._filled += split
+        if self._filled == 512:
+            prediction, self._inputs['state'] = self._model.run(None, self._inputs)
+            self.probability = float(prediction[0, 0])
+            self._input[0, :64] = self._input[0, -64:]
+            self._filled = len(samples) - split
+            if self._filled:
+                np.multiply(samples[split:], 1 / 32768., out=self._input[0, 64:64 + self._filled])
+        # Advance WebRTC even when the Silero vote is negative.
+        base_vote = self._base is None or self._base.is_speech(pcm, sample_rate)
+        return base_vote and self.probability >= (self._continuation if self._active else self._onset)
+
+    @property
+    def description(self):
+        return {'kind': 'webrtc_and_silero' if self._base is not None else 'silero',
+                'onset_threshold': self._onset, 'continuation_threshold': self._continuation,
+                'step_ms': 32, 'device': 'cpu'}

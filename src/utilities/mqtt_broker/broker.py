@@ -7,6 +7,7 @@ monitors presence, so neither a second HTTP server nor a monitor is needed.
 from base64 import b64encode
 from contextlib import contextmanager
 import hashlib
+import logging
 from ipaddress import ip_address
 import os
 from pathlib import Path
@@ -49,10 +50,10 @@ def password_entry(user, password):
     return f'{user}:$7${rounds}${b64encode(salt).decode()}${b64encode(digest).decode()}\n'
 
 
-def gateway_password(host, directory=HERE.parents[2] / 'config'):
-    """Use a dedicated credential on LAN. Anonymous peers are loopback-only."""
+def gateway_password(host, directory=HERE.parents[2] / 'config', *, required=False):
+    """Keep the named gateway account available alongside anonymous LAN access."""
     password = os.getenv('SN_MQTT_PASSWORD')
-    if password or ip_address(host).is_loopback:
+    if password or (ip_address(host).is_loopback and not required):
         return password
     path = directory / 'scrub-nurse.mqtt.secret'
     if not path.exists():
@@ -64,24 +65,26 @@ def gateway_password(host, directory=HERE.parents[2] / 'config'):
     return password
 
 
-def configure(folder, host, port, local_password, peer_password):
+def configure(folder, host, port, local_password, peer_password, *, allow_anonymous):
     acl = (HERE / 'acl.conf').read_text(encoding='utf-8')
     users = password_entry('flex-endo', local_password)
     if peer_password:
         users += password_entry('scrub-nurse', peer_password)
-        acl = 'user scrub-nurse\n' + acl
+        # Mosquitto applies the rules before the first user to anonymous clients.
+        gateway_rules = acl[:acl.index('user flex-endo\n')] if allow_anonymous else ''
+        acl = gateway_rules + 'user scrub-nurse\n' + acl
     write_private(folder / 'acl.conf', acl)
     write_private(folder / 'passwd', users)
     write_private(folder / 'mosquitto.conf', (
         'set_tcp_nodelay true\npersistence false\nretain_available false\n'
         f'listener {port} {host}\n'
-        f'allow_anonymous {"false" if peer_password else "true"}\n'
+        f'allow_anonymous {"true" if allow_anonymous else "false"}\n'
         'password_file passwd\nacl_file acl.conf\n'
     ))
 
 
 @contextmanager
-def broker(host, port, *, state_dir=HERE / '.state'):
+def broker(host, port, *, state_dir=HERE / '.state', allow_anonymous=None):
     address = ip_address(host)
     if address.is_unspecified or address.is_multicast:
         raise ValueError('Use a specific local MQTT interface address.')
@@ -101,7 +104,14 @@ def broker(host, port, *, state_dir=HERE / '.state'):
                 probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
             probe.bind((str(address), port))
         password = secrets.token_urlsafe(32)
-        configure(state_dir, address, port, password, gateway_password(host))
+        peer_password = gateway_password(host, required=allow_anonymous is False)
+        if allow_anonymous is None:
+            # Legacy profiles only allowed anonymous loopback without a password.
+            allow_anonymous = address.is_loopback and not peer_password
+        if allow_anonymous and not address.is_loopback:
+            logging.getLogger(__name__).warning(
+                'Anonymous Scrub Nurse gateway access enabled on %s:%s. Use an isolated network.', host, port)
+        configure(state_dir, address, port, password, peer_password, allow_anonymous=allow_anonymous)
         flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
         process = subprocess.Popen(
             [executable, '-c', 'mosquitto.conf'], cwd=state_dir, creationflags=flags,

@@ -87,6 +87,30 @@ class RemoteTaskTests(unittest.TestCase):
         self.now = 90
         self.assertEqual(self.remote.snapshot()['connection'], 'Offline')
 
+    def test_comm_separates_broker_heartbeat_and_correlated_task_events(self):
+        self.assertTrue(self.remote.snapshot()['broker_connected'])
+        self.assertIsNone(self.remote.snapshot()['heartbeat_age_s'])
+        self.pulse()
+        first = self.submit()
+        self.now += .1
+        self.remote.receive(RESPONSE, reply(first, 'ACCEPTED', 1))
+        self.remote.receive(RESPONSE, grasp(first))
+        self.assertNotIn('duration_s', self.remote.snapshot()['task'])
+        self.pump()
+        self.now += .4
+        last = reply(self.sent[-1], seq=3, outcome='RELEASED')
+        self.remote.receive(RESPONSE, last)
+        self.remote.receive(RESPONSE, last)
+        state = self.remote.snapshot()
+        self.assertEqual(state['event_gaps'], 2)
+        self.assertEqual(state['task']['duration_s'], .5)
+        self.assertEqual(state['heartbeat_age_s'], .5)
+        self.now += 90
+        self.assertEqual(self.remote.snapshot()['connection'], 'Offline')
+        self.assertTrue(self.remote.snapshot()['broker_connected'])
+        self.remote.link('Reconnecting')
+        self.assertFalse(self.remote.snapshot()['broker_connected'])
+
     def test_give_once_and_latency(self):
         for outcome in ('RELEASED', 'ARRIVED_HOLDING', 'ARRIVED_NO_RELEASE'):
             self.pulse()
@@ -149,7 +173,7 @@ class RemoteTaskTests(unittest.TestCase):
         self.assertNotEqual(stop['data']['requestId'], action['data']['requestId'])
         self.remote.receive(RESPONSE, reply(stop, 'ACCEPTED', 1))
         self.assertEqual(self.remote.snapshot()['stop']['state'], 'ACCEPTED')
-        self.remote.receive(RESPONSE, reply(stop))
+        self.remote.receive(RESPONSE, reply(stop, stopped=True, motion_state='STOPPED'))
         self.assertEqual(self.remote.snapshot()['stop']['state'], 'SUCCEEDED')
         self.assertTrue(self.remote.snapshot()['busy'])
         self.now = 7
@@ -181,9 +205,53 @@ class RemoteTaskTests(unittest.TestCase):
         self.assertEqual(self.remote.snapshot()['stop']['message'], 'BUSY')
         self.assertEqual(len(self.sent), 2)
 
+    def test_stop_without_heartbeat_queries_until_verified_even_after_reconnect(self):
+        self.remote.request_stop()
+        self.pump()
+        stop, = self.sent
+        self.assertEqual(stop['body']['action'], 'stop')
+        self.remote.receive(RESPONSE, reply(stop, stopped=1, motion_state='STOPPED'))
+        self.assertEqual(self.remote.snapshot()['stop']['state'], 'UNKNOWN')
+        self.remote.link('Reconnecting')
+        self.now = 4
+        self.pump()
+        self.assertEqual(self.sent, [stop])
+        self.remote.link('Waiting')
+        self.pump()
+        self.assertEqual(self.sent[-1]['type'], 'Query')
+        self.assertEqual(self.sent[-1]['data'], stop['data'])
+        self.assertEqual(self.sent[-1]['sequenceId'], stop['sequenceId'])
+        self.pulse()
+        self.remote.receive(RESPONSE, reply(stop, stopped=True, motion_state='STOPPED'))
+        self.remote.receive(RESPONSE, reply(stop, seq=3, stopped=True, motion_state='MOVING'))
+        with self.assertRaises(RuntimeError):
+            self.submit()
+        self.now = 9
+        self.pump()
+        self.assertEqual([p['type'] for p in self.sent], ['Command', 'Query', 'Query'])
+        self.remote.receive(RESPONSE, reply(stop, seq=4, stopped=True, motion_state='STOPPED'))
+        self.assertFalse(self.remote.snapshot()['busy'])
+        self.submit()
+
+    def test_timeout_and_superseded_stop(self):
+        self.pulse()
+        self.remote.request_stop()
+        self.pump()
+        self.now = 4
+        self.assertEqual(self.remote.snapshot()['stop']['state'], 'UNKNOWN')
+        self.remote.request_stop()
+        self.pump()
+        first, latest = self.sent
+        self.remote.receive(RESPONSE, reply(first, stopped=True, motion_state='STOPPED'))
+        self.assertTrue(self.remote.snapshot()['busy'])
+        self.remote.receive(RESPONSE, reply(latest, stopped=True, motion_state='STOPPED'))
+        self.assertFalse(self.remote.snapshot()['busy'])
+
     def test_stop_not_replayed_after_offline_timeout_or_disconnect(self):
+        self.remote.link('Reconnecting')
         self.remote.request_stop()
         self.assertEqual(self.remote.snapshot()['stop']['state'], 'OFFLINE')
+        self.remote.link('Waiting')
         self.pulse()
         self.pump()
         self.assertFalse(self.sent)
@@ -330,6 +398,11 @@ class BrokerTests(unittest.TestCase):
                 self.assertTrue(listener.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN))
 
     def test_loopback(self):
+        for allow_anonymous, use_password in ((False, True), (True, False), (True, True)):
+            with self.subTest(allow_anonymous=allow_anonymous, use_password=use_password):
+                self.check_gateway(allow_anonymous, use_password)
+
+    def check_gateway(self, allow_anonymous, use_password):
         try:
             mosquitto_runtime()
         except RuntimeError as exc:
@@ -339,9 +412,11 @@ class BrokerTests(unittest.TestCase):
             with socket.socket() as sock:
                 sock.bind(('127.0.0.1', 0))
                 port = sock.getsockname()[1]
-            remote = ScrubNurse('127.0.0.1', port, 30, state_dir=Path(folder)).start()
+            remote = ScrubNurse('127.0.0.1', port, 30, state_dir=Path(folder),
+                                allow_anonymous=allow_anonymous).start()
             peer = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, protocol=mqtt.MQTTv5)
-            peer.username_pw_set(DEVICE, 'local-test')
+            if use_password:
+                peer.username_pw_set(DEVICE, 'local-test')
             messages = Queue()
             subscribed = threading.Event()
             peer.on_message = lambda c, u, m: messages.put(m)
@@ -354,10 +429,26 @@ class BrokerTests(unittest.TestCase):
                     time.sleep(.02)
             try:
                 wait(lambda s: s['connection'] == 'Waiting')
+                if not allow_anonymous:
+                    guest = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, protocol=mqtt.MQTTv5)
+                    results = Queue()
+                    guest.on_connect = lambda c, u, flags, reason, props: results.put(reason)
+                    guest.connect('127.0.0.1', port)
+                    guest.loop_start()
+                    try:
+                        self.assertTrue(results.get(timeout=3).is_failure)
+                    finally:
+                        guest.disconnect()
+                        guest.loop_stop()
                 peer.connect('127.0.0.1', port)
                 peer.loop_start()
                 peer.subscribe([(COMMAND, 1), (QUERY, 1)])
                 self.assertTrue(subscribed.wait(3))
+                acks = Queue()
+                peer.on_publish = lambda c, u, mid, reason, props: acks.put(reason)
+                for topic in (COMMAND, QUERY):
+                    peer.publish(topic, b'{}', qos=1)
+                    self.assertEqual(acks.get(timeout=3).value, 0x87)  # Not authorized
                 peer.publish(HEARTBEAT, json.dumps(heartbeat(DEVICE, 0)))
                 wait(lambda s: s['connection'] == 'Online')
                 remote.reserve(18, 'forceps', remote.snapshot()['revision'])

@@ -7,6 +7,7 @@ This directory contains CRF’s application code. The supported full-system entr
 ```text
 Start-FlexControl.ps1
   ├─ reads config/flex-endo.local.json or its example profile
+  ├─ with -VoiceOnly, runs voice_only.py and returns (external broker, no camera or local robots)
   ├─ starts the native Flex driver when FlexEndo hardware is enabled
   └─ starts app.py
        ├─ starts the local Mosquitto broker and Scrub Nurse client
@@ -18,6 +19,8 @@ Start-FlexControl.ps1
 ```
 
 `-NoFlexEndo`, `-NoLLM`, and `-NoSCOPE` are one-way launch overrides: they disable components even when the profile enables them. `-NoSCOPE` retains camera preview while skipping detector and stage workers. The profile loader validates settings before the launcher starts hardware.
+
+[Voice Only](llm/README.md#voice-only) uses its own MQTT coordinator, shared speech processing and recorder. It requires LLM enabled. Both modes accept spoken Scrub Nurse requests when LISTEN is on.
 
 ## Packages
 
@@ -41,4 +44,4 @@ On Ctrl+C or a server failure, the coordinator blocks new work and cancels the e
 
 Per-PC JSON profiles live in the repository-level `config/` directory. `utilities/config.py` loads and validates the flex-endo profile; `utilities/constants.py` contains shared identifiers and invariant choices. Copy an example to a matching `*.local.json` for machine-specific edits; those files are ignored by Git.
 
-The dashboard receives gateway heartbeats and task responses. The WebUI routes Reset, Grab and Give through the shared coordinator. Task 0 also queues a priority stop request for an online gateway. The original controller does not implement this action. Local confirmation is independent of the remote result. Full remote telemetry, voice dispatch for tasks 1, 17 and 18, and [central recording](../PLAN.md#33-集中录制回放与时延) remain future work.
+The dashboard receives gateway heartbeats and task responses. The integrated WebUI and speech service route remote Reset, Grab and Give through the same coordinator and MQTT worker. Task 0 also queues a priority stop request when the broker is connected, even without a fresh heartbeat. The original controller does not implement this action. Local confirmation is independent of the remote result. Full remote telemetry and [central recording](../PLAN.md#33-集中录制回放与时延) remain future work.

@@ -43,6 +43,10 @@ class AcousticStop:
         self.matching = False
         self.frames_seen = 0
 
+    def reset_decision(self):
+        """Allow the next matching packet to fire with the current acoustic history."""
+        self.matching = False
+
     def step(self, frame):
         samples = np.frombuffer(frame, dtype='<i2').astype(np.float32)
         # Advance the feature history in 10 ms steps and decide once per PCM packet.

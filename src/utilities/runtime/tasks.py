@@ -384,11 +384,15 @@ class TaskCoordinator:
         arm = 'disabled' if arm_result is None else 'unconfirmed' if arm_failure else 'confirmed'
         return error, arm, flex
 
-    def select_scrub(self, index, target, revision):
-        """Reserve one WebUI operation. Only the MQTT worker may publish it."""
+    def select_scrub(self, index, target, revision, *, valid=None, expected_revision=None):
+        """Reserve a dashboard or voice operation. Only the MQTT worker may publish it."""
         s = self.server
         with s.node.control_lock:
             task = s.tasks.snapshot()
+            if valid is not None and not valid():
+                return {'error': 'Voice command expired.'}, 409
+            if expected_revision is not None and task['revision'] != expected_revision:
+                return {'error': 'Task changed after the voice command started.'}, 409
             if (s.stopping or s.interrupting or task['id'] or task['error']
                     or (s.relay is not None and s.relay.freedrive_busy())):
                 return {'error': 'Wait for local tasks, stopping and Freedrive to finish.'}, 409

@@ -111,4 +111,3 @@ def preference(baseline, alternative, middle, projected, *, restored_positions=F
     if label == 'mixed':
         return not PULL.search(baseline) and final <= .36 and negative_final - final >= .065
     return False
-

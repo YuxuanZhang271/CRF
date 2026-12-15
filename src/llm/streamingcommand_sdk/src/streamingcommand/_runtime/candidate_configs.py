@@ -9,7 +9,7 @@ import threading
 
 from .command_backend import validate_candidates
 
-from ..config import CALIBRATED_MODEL, HYBRID_MODEL
+from ..config import CALIBRATED_MODEL, HYBRID_MODEL, JOINT_MODEL
 from .paths import ASSETS, candidate_root
 CONFIG_ROOT = candidate_root()
 PROFILE_ROOT = CONFIG_ROOT / "candidate_profiles"
@@ -74,6 +74,10 @@ class CandidateConfigs:
         name = self._defaults()["defaults"].get(model)
         if name:
             return self._path(name)
+        if model == JOINT_MODEL:
+            # Existing user registries predate this profile. Do not overwrite their defaults.
+            profile = self._path("joint-19tasks.json")
+            return profile if profile.is_file() else ASSETS / "config/candidate_profiles/joint-19tasks.json"
         if model in (HYBRID_MODEL, CALIBRATED_MODEL):
             profile = self._path("endoscope-hybrid.json")
             if profile.is_file():

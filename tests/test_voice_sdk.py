@@ -8,6 +8,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 import wave
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,6 +42,40 @@ class Commands:
 
 
 class VoiceSDK(unittest.IsolatedAsyncioTestCase):
+    async def test_capture_clock_and_dual_frame_size(self):
+        from streamingcommand.audio import microphone
+        for rate in (16000, 44100, 48000):
+            def start_stream(**kwargs):
+                def start():
+                    frames = kwargs['blocksize']
+                    for i in range(25):
+                        timing = SimpleNamespace(currentTime=1.02, inputBufferAdcTime=1.)
+                        kwargs['callback'](bytes(frames * 2), frames, timing, None)
+                return SimpleNamespace(start=start, stop=lambda: None, close=lambda: None)
+
+            with self.subTest(rate=rate), patch('sounddevice.RawInputStream', start_stream), \
+                 patch('streamingcommand.audio.time', SimpleNamespace(
+                     monotonic=iter(10.02 + i * .02 for i in range(25)).__next__)):
+                source = microphone(1, sample_rate=rate, timestamped=True)
+                try:
+                    for i in range(16):
+                        stamp, frame = await asyncio.wait_for(anext(source), 2)
+                        self.assertEqual(len(frame), 640)
+                        self.assertAlmostEqual(stamp, 10000 + 20 * i)
+                finally:
+                    await source.aclose()
+
+    def test_release_resource_pins(self):
+        host = StreamingConfig.load(SDK.parent / 'settings.json')
+        release = StreamingConfig.load(SDK / 'src/streamingcommand/assets/settings.json')
+        self.assertEqual(host.models, release.models)
+        self.assertEqual(set(host._required_model_resources()), set(release.models))
+        self.assertEqual(host.command.model, 'clarification-joint-v621')
+        self.assertEqual(host.models[host.command.model]['expected_step'], 1631)
+        self.assertEqual(host.models['acoustic-stop']['variant'], 'endoscope-320r')
+        self.assertEqual(host.asr.preview_mode, 'cpu_draft')
+        self.assertTrue(host.parallel_start and host.recording.enabled and host.recording.events)
+
     async def test_acoustic_priority_and_complete_event_audio_archive(self):
         with tempfile.TemporaryDirectory() as directory:
             config = StreamingConfig(asr=ASRConfig(backend='fake'),

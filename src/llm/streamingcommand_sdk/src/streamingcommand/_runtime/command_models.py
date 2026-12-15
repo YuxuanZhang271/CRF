@@ -8,7 +8,7 @@ else:
     from device_policy import DEFAULT_GPU_UUID
 
 from .paths import model_path
-from ..config import CALIBRATED_MODEL, CLARIFICATION_MODELS, HYBRID_MODEL, PUBLISHED_MODEL
+from ..config import CALIBRATED_MODEL, CLARIFICATION_MODELS, HYBRID_MODEL, JOINT_MODEL, PUBLISHED_MODEL
 ROOT = Path(__file__).resolve().parent.parent
 GPU_UUID = DEFAULT_GPU_UUID
 CURRENT_MODEL = "clarification-current"
@@ -24,6 +24,13 @@ LATEST_CLARIFICATION_CHECKPOINT = model_path("clarification-latest")
 H1_MODELS = frozenset(CLARIFICATION_MODELS)
 SINGLE_MODELS = frozenset((SINGLE_MODEL, *H1_MODELS))
 MODEL_SPECS = {
+    JOINT_MODEL: {
+        "id": JOINT_MODEL, "label": "Qwen 0.8B · V6.2.1 19 项联合（step 1631）",
+        "checkpoint": str(model_path(JOINT_MODEL)), "clarification": True,
+        "session_memory": False, "max_history_depth": 1,
+        "removed_intents": ["rotate"],
+        "description": "支持内窥镜控制、器械抓取、递送、跟踪和双设备复位，使用最近一条历史。",
+    },
     CALIBRATED_MODEL: {
         "id": CALIBRATED_MODEL, "label": "Qwen 0.8B · 标定版澄清",
         "checkpoint": str(model_path(CALIBRATED_MODEL)), "clarification": True,

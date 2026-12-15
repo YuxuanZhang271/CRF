@@ -4,6 +4,7 @@ from collections import deque
 from contextlib import aclosing, suppress
 import copy
 import time
+import math
 from pathlib import Path
 from ._runtime.asr_profiles import COMPACT_LORA_PROFILE, ENGLISH_POSITION_PROFILE, GLOBAL_POSITION_PROFILE, WATER_COMMAND_PROFILE
 from .config import ACOUSTIC_STOP_BACKENDS, CLARIFICATION_MODELS, StreamingConfig
@@ -168,11 +169,11 @@ class StreamingCommand:
         return backend
 
     def session(self, *, candidates=None, history=None, vad=None, interval_ms=None,
-                endpoint_ms=None, max_segment_ms=None, recognition_logic=None):
+                endpoint_ms=None, max_segment_ms=None, recognition_logic=None, dual_mic=False):
         """Create a PCM session whose optional timing and recognition settings override the recognizer
         defaults.
         """
-        return CommandStream(self, candidates=candidates, history=history, vad=vad,
+        return CommandStream(self, candidates=candidates, history=history, vad=vad, dual_mic=dual_mic,
                              interval_ms=interval_ms, endpoint_ms=endpoint_ms,
                              max_segment_ms=max_segment_ms, recognition_logic=recognition_logic)
 
@@ -257,9 +258,13 @@ class StreamingASR(StreamingCommand):
 
 class CommandStream:
     def __init__(self, owner, *, candidates=None, history=None, vad=None, interval_ms=None,
-                 endpoint_ms=None, max_segment_ms=None, recognition_logic=None):
+                 endpoint_ms=None, max_segment_ms=None, recognition_logic=None, dual_mic=False):
         """Validate one session's timing overrides and allocate its bounded output queue."""
         self.owner = owner
+        if type(dual_mic) is not bool:
+            raise ValueError("dual_mic must be a boolean")
+        self._dual_mic = dual_mic
+        self._gate = None
         self.candidates, self.history, self.vad = candidates, history, vad
         config = owner.config
         self.interval_ms = config.interval_ms if interval_ms is None else interval_ms
@@ -276,6 +281,7 @@ class CommandStream:
         self._delivered_history = {}
         self.audio = self.commands = None
         self._stop_detector = None
+        self._acoustic_stop_inhibited = False
         self._started = self._closed = self._finished = False
         self._owns_lock = False
         self._consumer = False
@@ -294,6 +300,26 @@ class CommandStream:
         """Archive an application decision without publishing it as an SDK event."""
         if self._started and not self._closed:
             self._archive.event(event, origin="application")
+
+    @property
+    def acoustic_stop_inhibited(self):
+        """Whether external control has inhibited this session's acoustic stop events."""
+        return self._acoustic_stop_inhibited or (self._gate is not None and self._gate.stop_inhibited)
+
+    def set_acoustic_stop_inhibited(self, inhibited: bool):
+        """Toggle event dispatch explicitly on this session's event loop."""
+        if type(inhibited) is not bool:
+            raise TypeError("Acoustic stop inhibition requires a boolean")
+        if self._acoustic_stop_inhibited == inhibited:
+            return
+        previous = self.acoustic_stop_inhibited
+        self._acoustic_stop_inhibited = inhibited
+        self._rearm_stop(previous)
+        self._archive.event({"type": "session.acoustic_stop_inhibited", "inhibited": inhibited})
+
+    def _rearm_stop(self, previous):
+        if previous and not self.acoustic_stop_inhibited and self._stop_detector is not None:
+            self._stop_detector.reset_decision()
 
     async def __aenter__(self):
         """Start this audio session before accepting PCM from its caller."""
@@ -324,7 +350,7 @@ class CommandStream:
                                    "archive": self.archive})
         self._archive.event({"type": "session.opened", "source": self._source, "status": self.owner.info()})
         try:
-            from ._runtime.streaming import StreamingSession
+            from ._runtime.streaming import StreamingSession, configured_vad
             from ._runtime.endpoint_commit_bounded import BoundedYueEndpointCommitSession
             from ._runtime.endpoint_mixed_pause import ClosedUtteranceEndpointSession, MixedLeadInEndpointSession
             from ._runtime.session_profiles import endpoint_policy
@@ -333,7 +359,10 @@ class CommandStream:
             logic = validate_logic(self.recognition_logic if self.owner.commands is not None else "original", self.owner.commands)
             if self.owner.commands is not None:
                 kind = PairedCommandSession if logic == "semantic-pair" else CommandSession
-                self.commands = kind(self.owner.commands, self._emit, self.candidates or self.owner.commands.default_candidates, self.history)
+                hold = self.owner.config.command.incomplete_turn_hold_ms if logic == "original" else 0
+                self.commands = kind(self.owner.commands, self._emit,
+                                     self.candidates or self.owner.commands.default_candidates, self.history,
+                                     incomplete_turn_hold_ms=hold)
                 self._delivered_history = copy.deepcopy(self.commands.history)
             commit_policy = endpoint_policy(self.owner.asr, self.endpoint_ms)
             kind = BoundedYueEndpointCommitSession if commit_policy["continuation_enabled"] else StreamingSession
@@ -341,8 +370,34 @@ class CommandStream:
                 kind = MixedLeadInEndpointSession
             if commit_policy.get("endpoint_closure_veto"):
                 kind = ClosedUtteranceEndpointSession
+            spec = self.owner.config.asr
+            vad = self.vad
+            if self._dual_mic:
+                from .dual_mic import make_gate
+                self._gate = vad = make_gate(self.owner.asr, spec, vad, self.owner.acoustic_stop_backend != "off")
+            elif vad is None:
+                vad = configured_vad(self.owner.asr, spec)
+            draft_timing = {}
+            if spec.preview_mode == 'cpu_draft':
+                draft_timing = dict(first_preview_ms=spec.first_preview_ms, preview_interval_ms=spec.preview_interval_ms,
+                                    preview_window_ms=spec.preview_window_ms)
+            adaptive_endpoint = {}
+            if spec.adaptive_quiet_endpoint and commit_policy['name'] == 'fixed_vad_lookahead':
+                adaptive_endpoint['adaptive_quiet_endpoint'] = True
+                commit_policy.update(adaptive_observer_ms=0, adaptive_turn_range_ms=[1100, 1600])
+            pause_hold_ms = (spec.incomplete_pause_hold_ms if self.endpoint_ms == 240
+                             and commit_policy.get("endpoint_lookahead_ms") == 60
+                             and not spec.adaptive_quiet_endpoint else 0)
+            pause_hold_allowed = None
+            if pause_hold_ms and self.commands is not None:
+                pause_hold_allowed = lambda: self.commands._pending_clarification is None
             self.audio = kind(self.owner.asr, self._transcript, interval_ms=self.interval_ms,
-                endpoint_ms=self.endpoint_ms, max_segment_ms=self.max_segment_ms, vad=self.vad)
+                endpoint_ms=self.endpoint_ms, max_segment_ms=self.max_segment_ms, vad=vad,
+                preview_mode=spec.preview_mode, **draft_timing, **adaptive_endpoint,
+                endpoint_lookahead_ms=commit_policy.get("endpoint_lookahead_ms", 0),
+                incomplete_pause_hold_ms=pause_hold_ms, pause_hold_allowed=pause_hold_allowed)
+            if self._archive.audio_enabled and self._archive.events_enabled:
+                self.audio.observe_final_input = self._archive.asr_input
             stop_backend = self.owner.acoustic_stop_backend
             if stop_backend == "zipformer":
                 self._stop_detector = self.owner._zipformer_stop.stream()
@@ -355,10 +410,18 @@ class CommandStream:
             self._started = True
             await self._emit({"type": "session.started", "sample_rate": 16000, "implementation": "streamingcommand",
                               "interval_ms": self.interval_ms, "endpoint_ms": self.endpoint_ms,
+                              "preview_mode": self.audio.preview_mode,
+                              "incomplete_pause_hold_ms": pause_hold_ms,
+                              "incomplete_turn_hold_ms": self.commands.incomplete_turn_hold_ms if self.commands else 0,
+                              "first_partial_ms": self.audio.first_partial_ms if spec.preview_mode == "standard" else None,
+                              **draft_timing,
+                              "command_parse_partials": (self.commands is not None and spec.preview_mode != 'cpu_draft'
+                                                         and self.owner.config.command.parse_partials),
                               "max_segment_ms": self.max_segment_ms, "endpoint_commit": commit_policy,
-                              "recognition_logic": logic, "archive": self.archive,
-                              "acoustic_stop": stop_backend != "off",
-                              "acoustic_stop_backend": stop_backend})
+                              "recognition_logic": logic, "archive": self.archive, "acoustic_stop": stop_backend != "off",
+                              "acoustic_stop_backend": stop_backend,
+                              "acoustic_stop_inhibited": self.acoustic_stop_inhibited,
+                              "vad": getattr(self.audio.vad, 'description', None)})
             self._archive.event({"type": "session.settings",
                                  "candidates": self.commands.candidates if self.commands else self.candidates,
                                  "history": self.commands.history if self.commands else self.history})
@@ -381,7 +444,7 @@ class CommandStream:
 
     def _detect_stop(self, frame, end_sample):
         match = self._stop_detector.step(frame)
-        if match is None:
+        if match is None or self.acoustic_stop_inhibited:
             return False
         if len(self._priority) >= self.queue.maxsize:
             raise BufferError("Event consumer cannot keep up with acoustic stop intents")
@@ -417,14 +480,51 @@ class CommandStream:
 
     async def _transcript(self, event):
         """Publish an ASR update and pass eligible transcript events to the command scheduler."""
+        if event.get("is_draft"):
+            await self._emit(event)
+            return
         if self.owner.asr.status.get('asr_profile') in (WATER_COMMAND_PROFILE, ENGLISH_POSITION_PROFILE,
                                                        GLOBAL_POSITION_PROFILE, COMPACT_LORA_PROFILE):
             event = filter_transcript(event)
         await self._emit(event)
-        if self.commands and event.get("type") in {"transcript.partial", "transcript.final"}:
+        if self.commands and (event.get("type") == "transcript.final" or
+                              self.owner.config.command.parse_partials and event.get("type") == "transcript.partial"):
             self.commands.submit(event)
 
-    async def feed(self, pcm):
+    @property
+    def dual_mic_summary(self):
+        """Return v3 calibration, health and frame counters, or None for mono."""
+        return self._gate.summary() if self._gate is not None else None
+
+    def _dual_clock(self, pcm, timestamp_ms, arrival_ms):
+        if self._gate is None or self._closed or self._finished or not self._started:
+            raise RuntimeError("Expected an active dual microphone session")
+        if not isinstance(pcm, bytes) or len(pcm) != 640:
+            raise ValueError("Dual microphones require 20 ms PCM16 frames (640 bytes)")
+        if arrival_ms is None:
+            arrival_ms = asyncio.get_running_loop().time() * 1000
+        if not all(type(t) in (int, float) and math.isfinite(t) for t in (timestamp_ms, arrival_ms)):
+            raise ValueError("Provide finite microphone timestamps in milliseconds")
+        return arrival_ms
+
+    def feed_reference(self, pcm, *, timestamp_ms, arrival_ms=None):
+        """Supply one reference frame on the primary clock. This does not advance ASR."""
+        arrival_ms = self._dual_clock(pcm, timestamp_ms, arrival_ms)
+        previous = self.acoustic_stop_inhibited
+        self._gate.push_reference(pcm, timestamp_ms, arrival_ms)
+        self._rearm_stop(previous)
+
+    async def end_reference(self):
+        """Return immediately to mono when the reference device disconnects."""
+        if self._gate is None or self._closed or self._finished or not self._started:
+            raise RuntimeError("Expected an active dual microphone session")
+        previous = self.acoustic_stop_inhibited
+        events = self._gate.reference_ended()
+        self._rearm_stop(previous)
+        for event in events:
+            await self._emit(event)
+
+    async def feed(self, pcm, *, timestamp_ms=None, arrival_ms=None):
         """Accept whole PCM16 samples or raise when queued audio or events exceed their limits."""
         try:
             if not self._started or self._closed or self._finished:
@@ -439,8 +539,20 @@ class CommandStream:
                 raise BufferError("Event consumer cannot keep up; stop or consume events faster")
             if pending + len(pcm) > self.owner.config.max_pending_audio_ms * 32:
                 raise BufferError("ASR cannot keep up with incoming audio; stop or pace the source")
+            if self._gate is not None:
+                arrival_ms = self._dual_clock(pcm, timestamp_ms, arrival_ms)
+                previous = self.acoustic_stop_inhibited
+                self._gate.prepare_primary(pcm, timestamp_ms, arrival_ms)
+                self._rearm_stop(previous)
             self._archive.audio_packet(pcm)
-            await self.audio.feed(pcm)
+            try:
+                await self.audio.feed(pcm)
+            finally:
+                if self._gate is not None:
+                    _, transitions = self._gate.finish_frame()
+            if self._gate is not None:
+                for event in transitions:
+                    await self._emit(event)
         except BaseException as exc:
             self._archive.exception("audio.feed", exc)
             raise
@@ -501,7 +613,11 @@ class CommandStream:
         async def receive():
             try:
                 async for pcm in source:
-                    await self.feed(pcm)
+                    if self._dual_mic:
+                        stamp, frame = pcm
+                        await self.feed(frame, timestamp_ms=stamp)
+                    else:
+                        await self.feed(pcm)
                 await self.finish()
             except asyncio.CancelledError:
                 raise
@@ -595,11 +711,21 @@ class CommandStream:
             else:
                 status = "completed" if self._completed and self._failure is None else "interrupted"
             self._archive.event({"type": "session.closed", "status": status, "unread_queue_items": unread})
-            self._archive.close(status)
-            self._stop_detector = None
-            if self._owns_lock:
-                self.owner._archive.event({"type": "runtime.session_closed", "session_id": self._archive.id,
-                                           "status": status, "archive": self.archive})
-                self._owns_lock = False
-                self.owner._session = None
-                self.owner._lock.release()
+            try:
+                if self._archive.audio_enabled and self._archive.events_enabled:
+                    closing = asyncio.create_task(asyncio.to_thread(self._archive.close, status))
+                    try:
+                        await asyncio.shield(closing)
+                    except asyncio.CancelledError:
+                        await closing
+                        raise
+                else:
+                    self._archive.close(status)
+            finally:
+                self._stop_detector = None
+                if self._owns_lock:
+                    self.owner._archive.event({"type": "runtime.session_closed", "session_id": self._archive.id,
+                                               "status": status, "archive": self.archive})
+                    self._owns_lock = False
+                    self.owner._session = None
+                    self.owner._lock.release()

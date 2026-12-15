@@ -1,30 +1,31 @@
 {
   "acoustic-stop": {
     "repo_id": "humoiww/PhonoCommand-Stop-KWS",
-    "revision": "261a0fcdce6c572eed73aa7c3a11f8f07d20f534",
-    "prefix": "releases/20261130-v25/timing-blend-25/",
+    "prefix": "releases/20261213-streamingcommand/endoscope-320r/",
     "files": {
       "KWS_PROFILE.json": {
-        "size": 254,
-        "sha256": "7190680c87e131e09cbe1c3fd0ba5bb8fccee995aac1ed6813fed72ee6f2c760"
+        "size": 271,
+        "sha256": "33611f09c635ba5e3fb0648d5e8c5abdc6b081b2ebca4097621f43f1eb07f18d"
       },
       "LICENSE": {
         "size": 11544,
         "sha256": "bbedc3fda3305820b977265f01b8619d87570a6739de3a5582c3464840f1e57a"
       },
+      "MANIFEST.json": {
+        "size": 634,
+        "sha256": "390c7f3fa8a71f9a519f7326996233d1aac0d0739fdc256e801ea7a5bce84c25"
+      },
       "README.md": {
-        "size": 316,
-        "sha256": "6de9e916d29b8a57e5aa4f740f9abc1a2ad67e9f621622b4bd1493d68986a11f"
+        "size": 191,
+        "sha256": "2c4b615499dde5d500d67bc6229c3f725fd37db8033bd997919faab2c966c057"
       },
       "zipformer-start-tail.onnx": {
         "size": 11367855,
-        "sha256": "62d75d4373d6fadeaeceb17f2e0479a6b008e3d10fc61702079c3887c0b8e39f"
-      },
-      "MANIFEST.json": {
-        "size": 621,
-        "sha256": "340a520b6208ff2235714d6bfdbba3759c5f427d249293d832c54a8b03f2ec2d"
+        "sha256": "019e30ed03b3619fbbee9735e7229d3417f71f4174af6f4d8779d72ca528246e"
       }
     },
+    "variant": "endoscope-320r",
+    "revision": "327efefd573210df0bb0b375baee4b33bd8b7dc1",
     "legacy": {
       "repo_id": "humoiww/PhonoCommand-Stop-KWS",
       "revision": "f2c718cf5dba1ecd9302464674e3be8667c3cc29",
@@ -47,9 +48,114 @@
           "sha256": "62d75d4373d6fadeaeceb17f2e0479a6b008e3d10fc61702079c3887c0b8e39f",
           "size": 11367855
         }
+      },
+      "crf-full-corpus-1000": {
+        "zipformer-start-tail.onnx": {
+          "sha256": "6a29c58f743656aec30ad39a84f5c4f0e504460ac5c50b017c93c0043462d32b",
+          "size": 11367855
+        }
+      },
+      "stop-redesign-general-agc": {
+        "zipformer-start-tail.onnx": {
+          "sha256": "a62220020cd3c720d3e707772dc542a3b1986204148e23fdf356e1473cb25c79",
+          "size": 11367543
+        }
+      },
+      "stop-redesign-general-full": {
+        "zipformer-start-tail.onnx": {
+          "sha256": "63fe71685128e40a37e06f7f52a348994309a2978d5b7c2696568bc0ceffa82a",
+          "size": 11367543
+        }
+      },
+      "stop-redesign-all-agc": {
+        "zipformer-start-tail.onnx": {
+          "sha256": "693dedbe275400d5de7432ccaee3a6c5af0d027a6edb946b460dc7aa759c78d0",
+          "size": 11367543
+        }
+      },
+      "stop-redesign-mean-agc": {
+        "zipformer-start-tail.onnx": {
+          "sha256": "8c9b3ec4bd41d0c7d0d5bc08c8e5bd814d36c641fa3ba70f628bb039ca3c4a94",
+          "size": 11367543
+        }
+      },
+      "stop-connected-raw-20261202": {
+        "zipformer-start-tail.onnx": {
+          "sha256": "3407e34080594b8d580b5261b7dc5e587f856c071bd4e671b0801f1a79520277",
+          "size": 11367542
+        }
+      },
+      "stop-connected-slow-agc-20261202": {
+        "zipformer-start-tail.onnx": {
+          "sha256": "17c5d6d465e1a9c83f22278b6e9ed2ba67caf4ac21e4f1c3898bdea4fd03ef43",
+          "size": 11367547
+        }
+      },
+      "endoscope-320r": {
+        "zipformer-start-tail.onnx": {
+          "size": 11367855,
+          "sha256": "019e30ed03b3619fbbee9735e7229d3417f71f4174af6f4d8779d72ca528246e"
+        }
       }
     },
-    "variant": "timing-blend-25"
+    "published_revisions": {
+      "b6946858bafe3bb053117bccbdd423edc7a03eef": {
+        "repo_id": "humoiww/PhonoCommand-Stop-KWS",
+        "revision": "b6946858bafe3bb053117bccbdd423edc7a03eef",
+        "prefix": "releases/20261203-streamingcommand/crf-full-corpus-1000/",
+        "variant": "crf-full-corpus-1000",
+        "files": {
+          "KWS_PROFILE.json": {
+            "size": 312,
+            "sha256": "3a8501073fee1aba437e2327b5ab23f8d8e19982eb86919e208653364bee84ec"
+          },
+          "LICENSE": {
+            "size": 11544,
+            "sha256": "bbedc3fda3305820b977265f01b8619d87570a6739de3a5582c3464840f1e57a"
+          },
+          "README.md": {
+            "size": 352,
+            "sha256": "c055b12cc809980718e452b02ab51e51164ee08f34ca290ebceee49688129c99"
+          },
+          "zipformer-start-tail.onnx": {
+            "size": 11367855,
+            "sha256": "6a29c58f743656aec30ad39a84f5c4f0e504460ac5c50b017c93c0043462d32b"
+          },
+          "MANIFEST.json": {
+            "size": 641,
+            "sha256": "d6b77dbf0807f0a7e5338ed8b45b377b644c4cee991d59180e81801c110f9a24"
+          }
+        }
+      },
+      "261a0fcdce6c572eed73aa7c3a11f8f07d20f534": {
+        "repo_id": "humoiww/PhonoCommand-Stop-KWS",
+        "prefix": "releases/20261130-v25/timing-blend-25/",
+        "revision": "261a0fcdce6c572eed73aa7c3a11f8f07d20f534",
+        "files": {
+          "KWS_PROFILE.json": {
+            "size": 254,
+            "sha256": "7190680c87e131e09cbe1c3fd0ba5bb8fccee995aac1ed6813fed72ee6f2c760"
+          },
+          "LICENSE": {
+            "size": 11544,
+            "sha256": "bbedc3fda3305820b977265f01b8619d87570a6739de3a5582c3464840f1e57a"
+          },
+          "README.md": {
+            "size": 316,
+            "sha256": "6de9e916d29b8a57e5aa4f740f9abc1a2ad67e9f621622b4bd1493d68986a11f"
+          },
+          "zipformer-start-tail.onnx": {
+            "size": 11367855,
+            "sha256": "62d75d4373d6fadeaeceb17f2e0479a6b008e3d10fc61702079c3887c0b8e39f"
+          },
+          "MANIFEST.json": {
+            "size": 621,
+            "sha256": "340a520b6208ff2235714d6bfdbba3759c5f427d249293d832c54a8b03f2ec2d"
+          }
+        },
+        "variant": "timing-blend-25"
+      }
+    }
   },
   "asr-base": {
     "repo_id": "Qwen/Qwen3-ASR-1.7B",
@@ -397,5 +503,76 @@
         "sha256": "484977256ac57e6297a800a718fbcd76859dee5fe216bf1c139df294d4389ad9"
       }
     }
+  },
+  "asr-output": {
+    "repo_id": "humoiww/PhonoCommand-ASR",
+    "prefix": "releases/20261213-streamingcommand/asr-output/",
+    "files": {
+      "LICENSE": {
+        "size": 11544,
+        "sha256": "bbedc3fda3305820b977265f01b8619d87570a6739de3a5582c3464840f1e57a"
+      },
+      "MANIFEST.json": {
+        "size": 496,
+        "sha256": "9c4b9b29c63178a5192f64bd47bfc2623dd0422a5b76d949fd3a19daf704f504"
+      },
+      "README.md": {
+        "size": 165,
+        "sha256": "aab73a0ee5fd7e45e4461aa3366a5d55bcfe686469b2cac68012c7463d28820c"
+      },
+      "asr-scrub-output.safetensors": {
+        "size": 16560,
+        "sha256": "628b81aaa030368b8fb21053f97ec36b8c60b53ce1354f182cde69a08155f57c"
+      }
+    },
+    "revision": "3b2edf4958a191a78f0ac8ac53d8e378c6633af1"
+  },
+  "clarification-joint-v621": {
+    "repo_id": "humoiww/PhonoCommand-LLM-0.8B",
+    "prefix": "releases/20261213-streamingcommand/clarification-joint-v621/",
+    "files": {
+      "LICENSE": {
+        "size": 11544,
+        "sha256": "bbedc3fda3305820b977265f01b8619d87570a6739de3a5582c3464840f1e57a"
+      },
+      "MANIFEST.json": {
+        "size": 1343,
+        "sha256": "72ebcae72e632f193fbf14921d72c65d7ae42cd7dad64ed1f3e2f93f9185be9b"
+      },
+      "README.md": {
+        "size": 169,
+        "sha256": "0fe9358d33ac45f773b2cd6538a8dfab8e77fd46a56e7e561c67fb6445a2fefa"
+      },
+      "adapter/adapter_config.json": {
+        "size": 1297,
+        "sha256": "fe685e0438c33da5cc28f6d61017a0c774ece43292d51abddc54f8f956f7da43"
+      },
+      "adapter/adapter_model.safetensors": {
+        "size": 22088304,
+        "sha256": "6df865b43f0e0ab41ee96dd22b0f4b0784e79de84ef2058a47933c6c87db8dab"
+      },
+      "clarify_head.pt": {
+        "size": 18895,
+        "sha256": "55159b7fbd280fdb6af507e33f4799191b246b19ad74da342895b5f24933ff01"
+      },
+      "experiment.json": {
+        "size": 59,
+        "sha256": "2c2569c4511aa5e66787f56cd582d99a38ab412bdada34c20120844bcd0120ff"
+      },
+      "head.safetensors": {
+        "size": 1640404,
+        "sha256": "b8b53fce6e16539eff179c648bd45446a6657d5833724711c26006b4602b06db"
+      },
+      "integrity.json": {
+        "size": 602,
+        "sha256": "cb0ee3e976ada89145f956cd0d69ea385b53acf27af094d24580cde4ebd79035"
+      },
+      "joint-19tasks.json": {
+        "size": 883,
+        "sha256": "98f0b378b32ae99658552e380bbef28e57864c6649c30a87b69d442f849796e8"
+      }
+    },
+    "expected_step": 1631,
+    "revision": "bdb23b205110181cb9fded0ab988bc7bec8bed0e"
   }
 }

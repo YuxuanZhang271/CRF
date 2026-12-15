@@ -9,10 +9,12 @@ from .session import HEARTBEAT, RESPONSE, TTL_MS, RemoteTasks, parse_message
 
 
 class ScrubNurse(RemoteTasks):
-    def __init__(self, host, port, interval, *, state_dir=None):
+    def __init__(self, host, port, interval, *, state_dir=None, allow_anonymous=None):
         super().__init__(interval)
         self.address = host, port
-        self.options = {} if state_dir is None else {'state_dir': state_dir}
+        self.options = {'allow_anonymous': allow_anonymous}
+        if state_dir is not None:
+            self.options['state_dir'] = state_dir
         self.stop = Event()
         self.worker = Thread(target=self._run, name='scrub-nurse', daemon=True)
 

@@ -27,7 +27,8 @@
   {
     "source": "RealtimeTranscriptDemo/command_models.py",
     "destination": "_runtime/command_models.py",
-    "source_sha256": "dda570dd69b5b79daad69ceb9e60b160b6cf6291c420b73166ad2af1babe94d4"
+    "source_sha256": "92a9d8c3c671f06b526c199c9734ded43252dade0cfbf756b9f4aa64feddcdc3",
+    "note": "Portable integration resolves the selected checkpoint through the model manifest."
   },
   {
     "source": "RealtimeTranscriptDemo/endpoint_continuation.py",
@@ -100,11 +101,6 @@
     "source_sha256": "e06c8600b40d7e4c38a2b2fc0d3fe39ae292ed8b7de7c95e08f14ab76f480c10"
   },
   {
-    "source": "RealtimeTranscriptDemo/asr_canto_continuity.py",
-    "destination": "_runtime/asr_canto_continuity.py",
-    "source_sha256": "a888e9f672a489083b8b753837b9d9d3ca08f2c7568285f7f3a1c1052c81f161"
-  },
-  {
     "source": "RealtimeTranscriptDemo/asr_backend.py",
     "destination": "_runtime/asr_backend.py",
     "source_sha256": "d3f246bd8b67c5d90b997fe3cb8a775db542c7246ee45d9599f8e029bf4a408b"
@@ -153,11 +149,6 @@
     "source": "RealtimeTranscriptDemo/shared_asr.py",
     "destination": "_runtime/shared_asr.py",
     "source_sha256": "0101faacda35c16bdf7fdb4190c0a7ead2c8d3f919ac8285fa19c59d37e9d17a"
-  },
-  {
-    "source": "RealtimeTranscriptDemo/asr_codeswitch_eos.py",
-    "destination": "_runtime/asr_codeswitch_eos.py",
-    "source_sha256": "42e1c97acf10925e4036d549d0a745387e8dc008961d09a75ff60506dc752eec"
   },
   {
     "source": "RealtimeTranscriptDemo/command_backend.py",
@@ -387,7 +378,8 @@
   {
     "source": "RealtimeTranscriptDemo/single_command_runtime.py",
     "destination": "_runtime/single_command_runtime.py",
-    "source_sha256": "3ae1be82f9ebf733fbdc4ef8f15481f3d42cd45a4a4c9fd0a689ade815bee87b"
+    "source_sha256": "0aa15f302f43dc7a3a58ceea867ead75fdd6f926419e2f9f2d3c1df058239181",
+    "note": "Portable integration resolves the selected checkpoint through the model manifest."
   },
   {
     "source": "RealtimeTranscriptDemo/command_worker.py",
@@ -435,5 +427,20 @@
     "destination": "_runtime/llm_core.py",
     "source_sha256": "f14a3620866f120ee5da734dce7203a40b34b25c5c6d56305c5604ec43e5effd",
     "note": "Inference-only extraction / portable adaptation; no training entry points"
+  },
+  {
+    "source": "RealtimeTranscriptDemo/instrument_review.py",
+    "destination": "workers/instrument_review.py",
+    "source_sha256": "d0b81e1206af44c8df1d6825dd84812ea1a1dc47d464f6c23ce10e894e3f06c6"
+  },
+  {
+    "source": "RealtimeTranscriptDemo/dual_mic_gate.py",
+    "destination": "dual_mic.py",
+    "source_sha256": "9e3914842fcc9913d5ebb49e93b85ec0bffb2d1885e3fe2ad5ecd5884c976ffd"
+  },
+  {
+    "source": "RealtimeTranscriptDemo/config/candidate_profiles/joint-19tasks.json",
+    "destination": "assets/config/candidate_profiles/joint-19tasks.json",
+    "source_sha256": "98f0b378b32ae99658552e380bbef28e57864c6649c30a87b69d442f849796e8"
   }
 ]

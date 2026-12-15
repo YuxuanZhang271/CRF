@@ -108,4 +108,3 @@ class ClosedUtteranceEndpointSession(MixedLeadInEndpointSession):
                                       'acoustic_language_probability': confidence}
         self.stats['endpoint_closure_vetoes'] += 1
         self.stats['endpoint_continuations'] -= 1
-

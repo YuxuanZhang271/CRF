@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CRF · Voice Only</title>
+<link rel="stylesheet" href="/static/dashboard.css">
+<style>
+html,body{overflow:auto}
+body{display:block;height:auto;max-width:1240px;margin:auto;padding:24px;font-size:14px}
+main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:16px}
+section{min-width:0}
+.card{padding:18px}
+.llm-output{height:40vh;margin:12px 0}
+#mic-controls{margin:14px 0}
+#llm-trigger{display:none}
+#notice{background:var(--warning-fill);color:var(--on-warning);padding:12px;border-radius:6px}
+[data-tone=ok]{color:var(--ok)}
+[data-tone=error],#error{color:var(--bad)}
+#session{overflow-wrap:anywhere}
+#messages{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.65 Consolas,monospace;overflow:auto;max-height:46vh}
+#messages div{border-top:1px solid var(--edge);padding:8px 0}
+</style>
+</head>
+<body>
+<header class="platform-header"><h1>CRF · Voice Only</h1>
+<div class="brand-actions"><span id="llm-status" role="status">Loading</span>
+<button id="interrupt" aria-keyshortcuts="i" type="button">INTERRUPT (I)</button>
+<button id="record" disabled aria-pressed="false">RECORD</button>
+<a class="view-link" href="/viewer" target="_blank" rel="noopener">Recording viewer</a></div></header>
+<p id="session"></p><p id="error" role="alert"></p>
+<p id="notice"><strong>LISTEN enables real remote commands.</strong> INTERRUPT (I) requests a remote stop even with LISTEN off. Check for standstill confirmation. Software Stop cannot replace an emergency stop.
+Turning LISTEN off or closing this page cannot stop a dispatched action.</p>
+<main>
+    <section class="card llm-card" aria-labelledby="llm-heading">
+      <div class="task-heading llm-heading">
+        <h3 id="llm-heading">Speech recognition</h3>
+        <div class="llm-actions">
+          <span id="llm-load-time" title="ASR and LLM model loading time">Loading…</span>
+          <button id="listen" type="button" aria-pressed="false" disabled title="Toggle speech task triggering">LISTEN</button>
+        </div>
+      </div>
+      <fieldset id="mic-controls" disabled>
+        <legend>Microphones</legend>
+        <div class="mic-row">
+          <select id="mic-mode" aria-label="Microphone mode">
+            <option value="single">Single mic</option>
+            <option value="dual">Dual mic</option>
+          </select>
+          <span id="mic-status" role="status">Connecting…</span>
+          <button id="mic-apply" type="button">Apply</button>
+        </div>
+        <label>Primary<select id="mic-primary"></select></label>
+        <label hidden>Reference<select id="mic-reference"></select></label>
+      </fieldset>
+      <p id="llm-trigger" class="llm-trigger" role="status">Last voice trigger: none</p>
+      <div id="llm-output" class="llm-output" role="log" aria-label="Speech recognition" tabindex="0"></div>
+    </section>
+
+<section class="card">
+<div class="task-heading"><h3>MQTT · scrub-nurse</h3><strong id="connection">Connecting…</strong></div>
+<p>“Grab forceps” requests a grasp. “Give me forceps” requests a grasp followed by delivery
+after a matching confirmation. Name the instrument for both commands.
+“Reset scrub nurse” requests the startup pose.</p>
+<p id="peer"></p>
+<p id="pending" role="status"></p>
+<button id="confirm-idle" hidden>Confirm remote idle</button>
+<div id="messages"></div>
+</section>
+</main>
+<p>The voice archive saves microphone audio independently by default.</p>
+<script src="/static/status.js"></script>
+<script src="/static/voice_only.js"></script>
+<script src="/static/llm.js"></script>
+<script src="/static/keyboard.js"></script>
+</body>
+</html>

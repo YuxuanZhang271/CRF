@@ -3,7 +3,7 @@ from .config import ASRConfig, CommandConfig, RecordingConfig, StreamingConfig
 from .pipeline import StreamingASR, StreamingCommand
 from .audio import microphone, audio_file
 
-__version__ = "0.1.1"
+__version__ = "0.2.0"
 __all__ = ["StreamingASR", "StreamingCommand", "ASRConfig", "CommandConfig",
            "StreamingConfig", "RecordingConfig", "microphone", "audio_file", "CandidateProfiles"]
 

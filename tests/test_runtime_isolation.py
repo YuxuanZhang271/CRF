@@ -62,6 +62,29 @@ def voice_track(server):
     return voice.snapshot()['events'][-1]
 
 
+class Dashboard(unittest.TestCase):
+    def test_config_orders_runtime_tasks_by_dashboard_index(self):
+        handler = SimpleNamespace(path='/api/config', server=SimpleNamespace(camera=CameraFeed()), _json=Mock())
+        app._Handler.do_GET(handler)
+        config = handler._json.call_args.args[0]
+        self.assertEqual([task['id'] for task in config['tasks']], [12, *range(1, 12), 13, 14, 15, 16])
+        self.assertEqual(config['tasks'][-1]['label'], 'Tracking')
+        self.assertEqual(config['scrub_tools'], app.TOOLS)
+
+    def test_dashboard_resources_are_served(self):
+        import re
+        page = (app.STATIC_DIR / 'index.html').read_text(encoding='utf-8')
+        css = (app.STATIC_DIR / 'platform.css').read_text(encoding='utf-8')
+        routes = re.findall(r'(?:src|href)="(/(?:static|imgs)/[^"]+)"', page)
+        routes.extend('/static/' + url for url in re.findall(r'url\("([^"]+)"\)', css))
+        for route in routes:
+            with self.subTest(route=route):
+                file, mime = app.STATIC_ROUTES[route]
+                self.assertTrue((app.STATIC_DIR / file).is_file())
+                if route.endswith('.woff2'):
+                    self.assertEqual(mime, 'font/woff2')
+
+
 class Tracking(unittest.TestCase):
     def test_preflight_has_no_side_effects_for_voice_or_dashboard(self):
         for reason in ('no_robot', 'no_flex', 'freedrive', 'disabled', 'not_ready'):
@@ -169,7 +192,7 @@ class Shutdown(unittest.TestCase):
             with self.subTest(exc=exc), ExitStack() as stack:
                 mocks = {name: stack.enter_context(patch.object(app, name)) for name in (
                     'ThreadingHTTPServer', 'RecordingArchive', 'DiagnosticLog', 'PerformanceMonitor',
-                    'CameraFeed', 'ControlNode', 'KeyboardListener', 'Status', 'Recorder',
+                    'CameraFeed', 'ControlNode', 'Status', 'Recorder',
                     'LLMService', 'open_relay', 'FlexClient', 'ScrubNurse')}
                 stack.enter_context(patch.object(sys, 'argv', ['app.py', '--no-flex-endo', '--no-scope']))
                 stack.enter_context(patch.object(app.log, 'exception'))

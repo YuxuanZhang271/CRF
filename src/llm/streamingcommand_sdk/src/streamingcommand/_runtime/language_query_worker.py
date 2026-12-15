@@ -17,7 +17,7 @@ def emit(result):
 
 
 def main():
-    """Load the CPU language helper and handle one classification or control request per line."""
+    """Load one CPU SenseVoice and serve serial language and display queries."""
     parser=argparse.ArgumentParser()
     parser.add_argument('--model-dir',type=Path,required=True)
     parser.add_argument('--int8',action='store_true')
@@ -35,9 +35,15 @@ def main():
     for line in sys.stdin:
         try:
             request=json.loads(line)
-            if request['op']!='classify':raise ValueError('Expected classify')
-            hint=helper._predict(base64.b64decode(request['pcm16_b64'],validate=True))
-            emit({'ok':True,'op':'classify','hint':hint})
+            pcm = base64.b64decode(request['pcm16_b64'], validate=True)
+            if request['op'] == 'classify':
+                emit({'ok':True, 'op':'classify', 'hint':helper._predict(pcm)})
+            elif request['op'] == 'preview':
+                emit({'ok':True, 'op':'preview', 'draft':helper._preview(pcm)})
+            elif request['op'] == 'classify_with_draft':
+                emit({'ok':True, 'op':'classify_with_draft', **helper._predict_with_draft(pcm)})
+            else:
+                raise ValueError('Expected classify, preview or classify_with_draft')
         except Exception as error:
             traceback.print_exc(file=sys.stderr)
             emit({'ok':False,'error':str(error)})

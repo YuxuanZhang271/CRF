@@ -1,6 +1,7 @@
 {
   "version": 1,
   "defaults": {
+    "clarification-joint-v621": "joint-19tasks.json",
     "phonocommand-llm-0.8b": "endoscope-legacy.json",
     "clarification-new": "endoscope-new.json",
     "clarification-latest": "endoscope-new.json",

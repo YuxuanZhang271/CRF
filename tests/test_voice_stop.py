@@ -8,14 +8,16 @@ import tempfile
 import threading
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import wave
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'src'), str(ROOT / 'src/llm/streamingcommand_sdk/src')]
 
 from llm.fast_stop import has_stop_word
-from llm.service import LLMService
+from llm.service import DEFAULT_CONFIG, LLMService
+from llm.mapping import TOOLS
+from utilities.mqtt_broker.session import COMMAND, DEVICE, HEARTBEAT, RESPONSE, RemoteTasks
 from utilities.runtime.status import Recorder
 from utilities.runtime.tasks import TaskCoordinator, TaskState
 from streamingcommand import StreamingCommand, StreamingConfig
@@ -66,6 +68,8 @@ class VoiceStop(unittest.IsolatedAsyncioTestCase):
             finally:
                 self.mic_closed = True
 
+        self.real_select = self.service.coordinator.select
+
         def select(coordinator, task_id, *, valid=lambda: True, expected_revision=None, **kwargs):
             if task_id:
                 self.move_started.set()
@@ -107,11 +111,226 @@ class VoiceStop(unittest.IsolatedAsyncioTestCase):
     async def wait_for(self, event):
         self.assertTrue(await asyncio.to_thread(event.wait, 2))
 
+    def setup_scrub(self):
+        self.server.interrupting = False
+        self.server.relay = None
+        remote = self.server.scrub = RemoteTasks()
+        remote.link('Waiting')
+        remote.receive(HEARTBEAT, dict(Device=DEVICE, type='Heartbeat', sequenceId=1,
+                                       timestamp=1, data={}, body={}))
+        self.sent = []
+
+        def publish(topic, packet):
+            self.assertEqual(topic, COMMAND)
+            self.sent.append(packet)
+        self.publish = publish
+        return remote
+
+    async def test_integrated_voice_reset_grab_give(self):
+        from llm.voice_mqtt import voice_config
+        pool = StreamingConfig.load(DEFAULT_CONFIG).command.candidates
+        self.assertEqual(pool, voice_config(DEFAULT_CONFIG).command.candidates)
+        self.assertEqual([len(pool[key]) for key in 'ITP'], [14, 45, 7])
+        self.assertTrue({'grab', 'give', 'reset'} <= set(pool['I']))
+        self.assertTrue({*TOOLS, 'scrub nurse', 'endoscope', 'bottle', 'liver'} <= set(pool['T']))
+        for index, intent, target, action, tool in (
+                (1, 'reset', 'scrub nurse', 'move_to_startup_pose', None),
+                (17, 'grab', 'surgical clip', 'grasp', 'clip'),
+                (18, 'give', 'forceps', 'grasp', 'forceps')):
+            with self.subTest(intent=intent):
+                remote = self.setup_scrub()
+                event = command(slots={'I': intent, 'T': target, 'P': 'none'})
+                await self.run_events([event, event])
+                self.assertEqual(self.accepted, [])
+                self.assertEqual(self.server.tasks.snapshot()['revision'], 0)
+                self.assertIsNone(self.service._owned_revision)
+                last = self.service.snapshot()['last_trigger']
+                self.assertTrue(last['remote'])
+                self.assertEqual(last['task_id'], index)
+                self.assertEqual(remote.snapshot()['task']['index'], index)
+                remote.pump(self.publish)
+                remote.pump(self.publish)
+                self.assertEqual(len(self.sent), 1)
+                request = self.sent[0]
+                self.assertEqual(request['body'], dict(action=action, target=tool))
+                remote.receive(RESPONSE, dict(type='Response', data=request['data'],
+                    sequenceId=request['sequenceId'], body=dict(action=action, eventSeq=1,
+                    state='SUCCEEDED', code='OK', message='', result=dict(
+                        target=tool, gripConfirmation='ACTUATOR_ACK'))))
+                remote.pump(self.publish)
+                self.assertEqual(len(self.sent), 2 if index == 18 else 1)
+                if index == 18:
+                    self.assertEqual(self.sent[-1]['body'], dict(action='deliver', target=None))
+                    self.assertNotEqual(self.sent[-1]['data']['requestId'], request['data']['requestId'])
+
+    async def test_busy_remote_cannot_become_eligible_mid_utterance(self):
+        remote = self.setup_scrub()
+        remote.reserve(1, None, remote.snapshot()['revision'])
+        remote.pump(self.publish)
+
+        async def complete():
+            request = self.sent[0]
+            remote.receive(RESPONSE, dict(type='Response', data=request['data'],
+                sequenceId=request['sequenceId'], body=dict(action='move_to_startup_pose',
+                eventSeq=1, state='SUCCEEDED', code='OK', message='', result={})))
+
+        await self.run_events([transcript('grab'), complete,
+                               command(slots=dict(I='grab', T='forceps', P='none'))])
+        remote.pump(self.publish)
+        self.assertFalse(remote.snapshot()['busy'])
+        self.assertEqual(len(self.sent), 1)
+
+    async def test_remote_voice_stop_cancels_delivery(self):
+        remote = self.setup_scrub()
+        await self.run_events([command(slots=dict(I='give', T='forceps', P='none'))])
+        remote.pump(self.publish)
+        grasp = self.sent[0]
+        # Exercise both Stop paths with the real coordinator and a hardware-free local node.
+        self.server.executor = Mock()
+        self.server.node = Mock(control_lock=self.server.node.control_lock, flex=None,
+                                flex_stop_delivered=False)
+        self.server.node.cmd_interrupt.return_value = None
+        with patch.object(self.service.coordinator, 'select', self.real_select):
+            await self.run_events([transcript('Stop.', 1, final=True)])
+        self.server.node.cmd_interrupt.assert_called_once()
+        remote.receive(RESPONSE, dict(type='Response', data=grasp['data'],
+            sequenceId=grasp['sequenceId'], body=dict(action='grasp', eventSeq=1,
+            state='SUCCEEDED', code='OK', message='', result=dict(
+                target='forceps', gripConfirmation='ACTUATOR_ACK'))))
+        remote.pump(self.publish)
+        remote.pump(self.publish)
+        self.assertEqual([p['body']['action'] for p in self.sent], ['grasp', 'stop'])
+        self.assertEqual(remote.snapshot()['task']['state'], 'CANCELED')
+
+    async def test_local_reset_and_invalid_remote_targets(self):
+        remote = self.setup_scrub()
+        for target in ('none', 'endoscope'):
+            await self.run_events([command(slots=dict(I='reset', T=target, P='none'))])
+        self.assertEqual(self.accepted, [12, 12])
+        self.server.tasks.select(0)
+        for intent, target, direction in [('reset', 'scrub nurse', 'left'), ('reset', 'forceps', 'none'),
+                                          ('give', 'scissor', 'none'), ('grab', 'none', 'none')]:
+            await self.run_events([command(slots=dict(I=intent, T=target, P=direction))])
+        self.assertEqual(self.accepted, [12, 12])
+        self.assertIsNone(remote.snapshot()['task'])
+
+    async def test_remote_voice_gate_and_revision(self):
+        remote = self.setup_scrub()
+        reset = command(slots=dict(I='reset', T='scrub nurse', P='none'))
+
+        async def change_remote():
+            remote.interrupt()
+
+        async def change_local():
+            self.server.tasks.select(0)
+
+        for change in (change_remote, change_local):
+            await self.run_events([transcript('reset'), change, reset])
+            self.assertIsNone(remote.snapshot()['task'])
+        self.service._desired = False
+        await self.run_events([reset])
+        self.service._desired = True
+        await self.service._dispatch(reset, self.service._generation - 1,
+                                     self.server.tasks.snapshot()['revision'],
+                                     scrub_revision=remote.snapshot()['revision'])
+        self.server.relay = SimpleNamespace(freedrive_busy=lambda: True)
+        await self.run_events([reset])
+        self.server.relay = None
+        remote.link('Waiting')
+        await self.run_events([reset])
+        remote.pump(self.publish)
+        self.assertIsNone(remote.snapshot()['task'])
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.accepted, [])
+
     async def test_audio_stop_without_transcript(self):
         stops = await self.run_events([command(segment=-1, source='acoustic_stop',
                                               audio_end_ms=160, interrupted_through_segment_id=-1)])
         self.assertEqual(self.accepted, [0])
         self.assertEqual([s['stop_path'] for s in stops], ['audio'])
+
+    async def test_continuation_cannot_cross_listen_generation(self):
+        self.service._desired = False
+
+        async def enable():
+            with patch.object(self.service, 'start'):
+                self.service.set_enabled(True)
+
+        await self.run_events([transcript('bend', 0, True), enable, transcript('left', 1, True),
+                               command('bend', 1, merged_from_segment_id=0,
+                                       slots={'I': 'bend', 'T': 'none', 'P': 'left'})])
+        self.assertEqual(self.accepted, [])
+        await self.run_events([transcript('bend', 2, True), transcript('left', 3, True),
+                               command('bend', 3, merged_from_segment_id=2,
+                                       slots={'I': 'bend', 'T': 'none', 'P': 'left'})])
+        self.assertEqual(self.accepted, [7])
+
+    async def test_dual_session_survives_reference_loss_and_archives_primary(self):
+        from streamingcommand.config import ASRConfig, RecordingConfig, CommandConfig
+        with tempfile.TemporaryDirectory() as directory:
+            config = StreamingConfig(asr=ASRConfig(backend='fake'), command=CommandConfig(enabled=False),
+                recording=RecordingConfig(root_dir=directory, enabled=True, events=True))
+            sdk = StreamingCommand(config, asr_backend=FakeASR())
+            self.server.interrupting = False
+            frame = bytes(640)
+
+            async def mic(device, *, timestamped):
+                self.assertTrue(timestamped)
+                for i in range(10 if device == 1 else 5):
+                    await asyncio.sleep(0)
+                    yield i * 20, frame
+                if device == 2:
+                    raise OSError('Reference unplugged')
+
+            with patch('llm.microphones.inputs', return_value=[{'id': 1}, {'id': 2}]), \
+                 patch('llm.microphones.resolve', return_value=(1, 2)), \
+                 patch('streamingcommand.audio.microphone', mic):
+                self.service.set_microphones(1, 2, True)
+                async with sdk:
+                    await self.service._listen(sdk)
+            state = self.service.snapshot()
+            self.assertIn('fallback', state['microphones']['status'])
+            self.assertTrue(any(e['type'] == 'dual_mic.reference_dead' for e in state['events']))
+            self.assertTrue(any(e['type'] == 'microphone.fallback' for e in state['events']))
+            with wave.open(str(next(Path(directory).glob('session-*/audio.wav')))) as wav:
+                self.assertEqual(wav.getnframes(), 3200)
+
+    async def test_switch_input_reuses_loaded_sdk_and_releases_previous_stream(self):
+        from streamingcommand.config import ASRConfig, RecordingConfig, CommandConfig
+        config = StreamingConfig(asr=ASRConfig(backend='fake'), command=CommandConfig(enabled=False),
+                                 recording=RecordingConfig(events=False))
+        sdk = StreamingCommand(config, asr_backend=FakeASR())
+        self.server.interrupting = False
+        self.service.factory = lambda: sdk
+        opened = asyncio.Queue()
+        closed = []
+
+        async def mic(device, *, timestamped=False):
+            await opened.put(device)
+            try:
+                yield (0, bytes(640)) if timestamped else bytes(640)
+                await asyncio.Event().wait()
+            finally:
+                closed.append(device)
+
+        with patch('llm.microphones.inputs', return_value=[{'id': 1}, {'id': 2}]), \
+             patch('llm.microphones.resolve', return_value=(1, 2)), \
+             patch('streamingcommand.audio.microphone', mic):
+            runner = asyncio.create_task(self.service._main())
+            try:
+                self.assertIsNone(await asyncio.wait_for(opened.get(), 2))
+                self.service.set_microphones(1, 2, True)
+                self.assertEqual({await asyncio.wait_for(opened.get(), 2) for _ in range(2)}, {1, 2})
+                self.assertEqual(closed, [None])
+                self.service.set_microphones(2, None, False)
+                self.assertEqual(await asyncio.wait_for(opened.get(), 2), 2)
+                self.assertCountEqual(closed, [None, 1, 2])
+                state = self.service.snapshot()
+                self.assertTrue(state['enabled'])
+                self.assertEqual(sum(e['type'] == 'models.ready' for e in state['events']), 1)
+            finally:
+                self.service.close()
+                await asyncio.wait_for(runner, 3)
 
     async def test_all_stop_paths_clear_current_task_and_identify_the_trigger(self):
         for path, event in (
@@ -247,6 +466,20 @@ class VoiceStop(unittest.IsolatedAsyncioTestCase):
         await self.run_events([command(resolved=False), command(segment=1, is_fake=True),
                                command(segment=2, clarification_required=True)])
         self.assertEqual(self.accepted, [])
+
+    async def test_primary_silence_warning_clears_on_signal(self):
+        self.pcm = [b'\x01\x00' * 320] * 150 + [b'\x20\x00' * 320]
+        warnings = []
+
+        async def stream(source):
+            async for pcm in source:
+                warnings.append(self.service.snapshot()['microphones']['primary_silent'])
+            if False:
+                yield
+
+        await self.service._listen(MockSDK(stream))
+        self.assertEqual(warnings, [False] * 149 + [True, False])
+        self.assertTrue(self.service.snapshot()['enabled'])
 
     async def test_microphone_packets_keep_sample_clock_and_tail(self):
         await self.run_events([])

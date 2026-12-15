@@ -5,7 +5,7 @@ Utilities used across robot, voice, and perception packages live here. Import th
 | Folder | Contents |
 |---|---|
 | [mqtt_broker/](mqtt_broker/README.md) | Windows Mosquitto lifecycle, ACL, gateway heartbeat, task requests and independent STOP status |
-| `runtime/` | Task coordinator, status snapshots, recording writer, diagnostics, keyboard handling, and performance monitor |
+| `runtime/` | Task coordinator, status snapshots, recording writer, diagnostics, and performance monitor |
 | `recording/` | Read-only recording index, desktop viewer, and browser replay server |
 | `tools/` | Model and asset preparation |
 | `ui/` | Static dashboard, live-view, and recording-viewer assets |

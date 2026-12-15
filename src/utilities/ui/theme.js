@@ -17,6 +17,7 @@
     const button = document.getElementById('theme-toggle');
     if (button) {
       button.setAttribute('aria-pressed', String(theme === 'light'));
+      button.textContent = theme === 'light' ? 'Dark theme' : 'Light theme';
       button.title = `Switch to ${theme === 'light' ? 'dark' : 'light'} mode`;
     }
   }

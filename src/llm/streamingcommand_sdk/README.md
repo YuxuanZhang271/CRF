@@ -46,13 +46,24 @@ python examples/live_recognize.py
 
 - 每场音频会话生成 `events.jsonl` 和 `manifest.json`。事件包含转写预览、定稿、命令、澄清、候选变更、急停、输入分包和错误。迁移后的应用可以只显示它需要的事件，SDK 仍会保存完整的会话事件。
 - 开启 WAV 后，该会话另存 `audio.wav`，保留送入 SDK 的单声道 16 kHz PCM，包括静音和末尾短包。
+- 同时开启事件和 WAV 时，会话关闭后生成 `segments/index.jsonl` 和逐段 WAV。每段另带一个同名 JSON，包含该段的转写、判令和已记录的执行事件。
 - 识别器的运行记录包含模型启动、切换和直接文字解析的输入及结果。通过 `recognizer.info()["archive"]` 和 `session.archive` 可查路径和状态。中途结束会保留已记录内容。
 
 [归档字段与复盘方式](docs/API.md#识别归档)
 
 ## 选择模型和候选
 
-两个样板都显式读取 [examples/settings.json](examples/settings.json)，默认加载 V25 ASR、挤水 LoRA step 12 和粤语声学资源、Clarification step 336，以及 CPU 急停 `timing-blend-25`。首次空缓存需要下载约 **11.6 GB**，也可以提前下载并校验。 [从 Hugging Face 下载固定版本 JSON](https://huggingface.co/humoiww/PhonoCommand-ASR/resolve/d6316657f2832638692f3f04c591208bbb19e1d4/releases/20261130-v25/streamingcommand.json)
+0.2.0 的 [示例配置](examples/settings.json)、包内 `assets/settings.json` 和 [Hugging Face 配置单](https://huggingface.co/humoiww/PhonoCommand-ASR/resolve/216832c40f80057095da8adfa7ce31679c96dedb/releases/20261213-streamingcommand/streamingcommand.json) 内容一致。配置固定 10 项资源的提交，SDK 按 [文件清单](https://huggingface.co/humoiww/PhonoCommand-ASR/resolve/216832c40f80057095da8adfa7ce31679c96dedb/releases/20261213-streamingcommand/release_set.json) 对应的大小和 SHA-256 校验。空缓存首次下载约 **11.6 GB**。GitHub、wheel 和源码包均不含模型或录音。
+
+| 组件 | 发布配置 |
+| --- | --- |
+| ASR | 原生 V25 单引擎、挤水 LoRA step 12、粤语声学资源、器械词复核和 `scrub nurse` 四行输出增量 |
+| 流式切分 | CPU SenseVoice 草稿、WebRTC 14 dB 近场门控、300 ms 定稿尾窗 |
+| 命令解析 | Qwen3.5 0.8B V6.2.1 step 1631，沿用 [19 项任务候选表](src/streamingcommand/assets/config/candidate_profiles/joint-19tasks.json)。未完成指令保留 2 秒续接窗口 |
+| 急停 | CPU Zipformer `endoscope-320r`，英文 stop 阈值 0.35，中文停阈值 0.95 |
+| 双麦 | [会话开启 v3](docs/API.md#双麦输入)，参考麦断流、死轨时回到主麦 VAD。默认麦克风样板使用单麦 |
+
+要在启动识别之前下载并校验资源，可以执行以下命令。
 
 ```bash
 streaming-command --config examples/settings.json download

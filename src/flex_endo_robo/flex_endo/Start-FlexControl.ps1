@@ -1,7 +1,8 @@
 param(
     [switch]$NoFlexEndo,
     [switch]$NoLLM,
-    [switch]$NoSCOPE
+    [switch]$NoSCOPE,
+    [switch]$VoiceOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -35,6 +36,19 @@ try {
 $gasPort = [string]$settings.flex_driver.gas_port
 $waterVelocity = [double]$settings.flex_driver.water_velocity
 $webPort = [int]$settings.web.port
+
+if ($VoiceOnly) {
+    if ($NoLLM -or !$settings.components.llm) {
+        throw 'VoiceOnly requires ASR+LLM. Enable components.llm and omit -NoLLM.'
+    }
+    Write-Host "CRF Voice Only: http://$($settings.web.host):$webPort"
+    Write-Host 'LISTEN enables remote commands. Ctrl+C exits locally.'
+    & $python.Source (Join-Path $repoRoot 'src/voice_only.py')
+    if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne -1073741510) {
+        throw "Voice Only exited with code $LASTEXITCODE."
+    }
+    return
+}
 
 $runFlexEndo = !$NoFlexEndo -and $settings.components.flex_endo
 $runLLM = !$NoLLM -and $settings.components.llm

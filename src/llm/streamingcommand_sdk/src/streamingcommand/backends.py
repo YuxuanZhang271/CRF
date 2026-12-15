@@ -2,7 +2,8 @@
 import os
 from pathlib import Path
 import sys
-from .config import ASR_LORA_RESOURCE, ASR_RESOURCES, ASR_YUE_ASSETS_RESOURCE, CHECKPOINTS, StreamingConfig
+from .config import (ASR_LORA_RESOURCE, ASR_OUTPUT_RESOURCE, ASR_RESOURCES, ASR_YUE_ASSETS_RESOURCE,
+                     CHECKPOINTS, StreamingConfig)
 from .resources import ModelStore
 
 
@@ -51,6 +52,14 @@ async def build_backends(config: StreamingConfig):
         asr = build_asr(spec.profile, device=device)
         if needs_yue_assets:
             asr.worker_environment["STREAMINGCOMMAND_ASR_YUE_ASSETS"] = str(yue_assets)
+        if spec.backend == "native" and spec.profile == COMPACT_LORA_PROFILE:
+            asr.worker_environment["STREAMINGCOMMAND_ASR_PROMPT_ECHO_GUARD"] = str(int(spec.prompt_echo_guard))
+            asr.worker_environment["PHONO_YUE_GRAPH"] = os.environ.get("PHONO_YUE_GRAPH", "main")
+            asr.status["prompt_echo_guard"] = spec.prompt_echo_guard
+            if device.startswith("cuda:"):
+                for key in ("PHONO_NATIVE_LAST_LOGIT_ONLY", "PHONO_NATIVE_BANK_LOOKAHEAD", "PHONO_NATIVE_BIAS_GRAPH"):
+                    asr.worker_environment[key] = os.environ.get(key, "1")
+                asr.prefetch_final_bank = asr.worker_environment["PHONO_NATIVE_BANK_LOOKAHEAD"] == "1"
         if spec.profile == COMPACT_LORA_PROFILE:
             weights, checksum = spec.lora_weights, spec.lora_sha256
             if ASR_LORA_RESOURCE in config.models:
@@ -68,7 +77,8 @@ async def build_backends(config: StreamingConfig):
             from ._runtime.shared_asr import configure_shared_engine
             configure_shared_engine(asr)
         asr.model_dir = resources["asr"]
-        asr.alternate_model_dir = resources["asr-base"] if hasattr(asr, "_continuity_asr") else None
+        if asr.alternate_model_dir is not None:
+            asr.alternate_model_dir = resources["asr-base"]
         if hasattr(asr, "_continuity_asr"):
             asr._continuity_asr.model_dir = resources["asr-base"]
         asr.python = Path(spec.python or sys.executable).absolute()
@@ -79,6 +89,12 @@ async def build_backends(config: StreamingConfig):
             if not asr.status.get("yue_recognition"):
                 asr.worker = paths.WORKERS / "portable_worker.py"
             asr.worker_environment.update(STREAMINGCOMMAND_ASR_BACKEND=spec.backend)
+        if ASR_OUTPUT_RESOURCE in config.models:
+            from .workers.instrument_review import configure, OUTPUT_WEIGHTS
+            folder = resolved[ASR_OUTPUT_RESOURCE]
+            resources[ASR_OUTPUT_RESOURCE] = folder
+            checksum = store.manifest[ASR_OUTPUT_RESOURCE]["files"][OUTPUT_WEIGHTS]["sha256"]
+            configure(asr, folder / OUTPUT_WEIGHTS, checksum)
         asr.warmup = spec.warmup
         asr.parallel_start = config.parallel_start
         if hasattr(asr, "_acoustic_language"):

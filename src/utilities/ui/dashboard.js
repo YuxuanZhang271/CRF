@@ -1,3 +1,15 @@
+const dashboardFrame = document.getElementById('dashboard-frame');
+const viewButtons = document.querySelectorAll('button[data-view]');
+for (const button of viewButtons) {
+  button.addEventListener('click', () => {
+    if (dashboardFrame.dataset.view === button.dataset.view) return;
+    releaseKeys();
+    stopZoom();
+    dashboardFrame.dataset.view = button.dataset.view;
+    for (const item of viewButtons) item.setAttribute('aria-pressed', String(item === button));
+  });
+}
+
 const consoleOutput = document.getElementById('console-output');
 const reportedStatus = new Map();
 let recordingActive = false;
@@ -7,9 +19,11 @@ let consoleForwardFailed = false;
 let stateFeedReady = false;
 let recordingClock = null;
 let recordingReady = false;
-let scopeVisionEnabled = true;
+let scopeVisionEnabled = false;
+let robotAvailable = false;
 let currentTask = null;
 let taskPending = false;
+let interruptGeneration = 0;
 let remoteBusy = false;
 const taskButtons = new Map();
 let freedriveActive = false;
@@ -18,12 +32,6 @@ let freedrivePending = false;
 let freedriveOwned = false;
 let freedriveWanted = false;
 const freedriveLease = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-
-// Dashboard indices follow TASKS.md. The local executor still owns IDs 0–16.
-function dashboardIndex(id) {
-  if (id === 12) return 1;
-  return id > 0 && id < 12 ? id + 1 : id;
-}
 
 const scrubTool = document.getElementById('scrub-tool');
 const scrubButtons = document.querySelectorAll('[data-scrub]');
@@ -46,6 +54,12 @@ function renderScrub(state) {
   scrubState = state;
   const online = state?.connection === 'Online';
   const task = state?.task;
+  document.getElementById('broker-status').textContent = state?.broker_connected ? 'Connected' : state?.connection || '—';
+  document.getElementById('heartbeat-age').textContent = Number.isFinite(state?.heartbeat_age_s)
+    ? `${state.heartbeat_age_s.toFixed(1)} s` : '—';
+  document.getElementById('task-duration').textContent = Number.isFinite(task?.duration_s)
+    ? `${task.duration_s.toFixed(1)} s` : '—';
+  document.getElementById('event-gaps').textContent = state?.event_gaps ?? '—';
   const warning = state?.connection === 'Error' || state?.connection === 'Offline';
   const detail = state?.reason || (online ? `Gateway heartbeat ${state.heartbeat_age_s}s ago` : 'Waiting for Scrub Nurse');
   setStatusChip('comm-status', state?.connection || 'Unavailable', online ? 'ok' : warning ? 'error' : 'warning');
@@ -55,7 +69,12 @@ function renderScrub(state) {
   setStatusChip('scrub-motion', motion || '—', motion === 'UNKNOWN' ? 'warning' : motion ? 'active' : '');
   const stop = state?.stop;
   const stopLine = document.getElementById('scrub-stop');
-  stopLine.hidden = !stop;
+  if (!state && !stopLine.hidden) {
+    stopLine.dataset.level = 'warning';
+    stopLine.textContent = 'Remote STOP status unavailable. Verify the remote robot.';
+  } else {
+    stopLine.hidden = !stop;
+  }
   if (stop) {
     const pending = ['QUEUED', 'PENDING', 'ACCEPTED', 'RUNNING'].includes(stop.state);
     stopLine.dataset.level = pending ? 'warning' : stop.state === 'SUCCEEDED' ? 'success' : 'error';
@@ -118,16 +137,21 @@ function applyTaskLock() {
   lockScrub();
   const locked = manualControlsLocked();
   if (locked || freedriveBusy || freedrivePending) {
-    document.querySelectorAll('.robot-panel button, .robot-panel input, .robot-panel select').forEach(control => {
-      if (!['interrupt', 'stop', 'record', 'arm-freedrive'].includes(control.id) || locked) control.disabled = true;
+    document.querySelectorAll('.control-panel :is(button, input, select)').forEach(control => {
+      if (control.id !== 'arm-freedrive' || locked) control.disabled = true;
     });
   }
   if (locked || freedrivePending) document.getElementById('arm-freedrive').disabled = true;
   document.getElementById('stop').disabled = locked;
   recordButton.disabled = locked || recordingPending || !recordingReady;
   document.getElementById('interrupt').disabled = interrupting || stopping || sessionStopped;
-  taskButtons.forEach(button => {
-    button.disabled = !stateFeedReady || taskPending || remoteBusy || interrupting || stopping || sessionStopped || Boolean(currentTask?.error) || freedriveBusy || freedrivePending;
+  const taskLocked = !stateFeedReady || !currentTask || taskPending || remoteBusy || interrupting ||
+    stopping || sessionStopped || Boolean(currentTask.error) || freedriveBusy || freedrivePending;
+  const tracking = document.getElementById('tracking');
+  if (taskLocked || !scopeVisionEnabled || categoryPending) tracking.disabled = true;
+  taskButtons.forEach((button, id) => {
+    button.disabled = taskLocked || (!robotAvailable && ![3, 4].includes(id)) ||
+      (id === 16 && tracking.disabled);
   });
 }
 
@@ -144,7 +168,7 @@ function renderTask(task) {
   }
   if (task.id !== 0 && currentTask?.id !== task.id) releaseKeys();
   currentTask = task;
-  const {label, tone, title} = taskStatus({...task, id:dashboardIndex(task.id)});
+  const {label, tone, title} = taskStatus(task);
   setStatusChip('task-status', label, tone);
   taskButtons.forEach((button, id) => {
     const active = id === task.id;
@@ -163,11 +187,14 @@ async function selectTask(id) {
   if (currentTask?.id === id) return;
   stopZoom();
   stopTaskZoom();
+  const generation = interruptGeneration;
   taskPending = true;
   releaseKeys();
   applyTaskLock();
   try {
     await keyRequest;
+    // An interrupt can arrive while a pointer release is still in flight.
+    if (generation !== interruptGeneration || !stateFeedReady || remoteBusy || stopping || sessionStopped) return;
     const response = await fetch('/api/task', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({id, zoom: cameraZoom}),
@@ -189,6 +216,7 @@ async function selectTask(id) {
 
 function renderTaskButtons(tasks) {
   const options = document.getElementById('task-options');
+  const shortLabel = {1:'Fwd', 2:'Back', 9:'Turn left', 10:'Turn right', 11:'Bird-eye', 16:'Track'};
   options.replaceChildren();
   taskButtons.clear();
   for (const {id, label} of tasks) {
@@ -196,9 +224,15 @@ function renderTaskButtons(tasks) {
     button.type = 'button';
     button.dataset.label = label;
     button.setAttribute('aria-pressed', 'false');
-    button.textContent = `${dashboardIndex(id)} · ${label}`;
+    const index = document.createElement('span');
+    index.textContent = dashboardIndex(id);
+    button.append(index, shortLabel[id] || label);
+    button.dataset.task = id;
     button.disabled = true;
-    button.addEventListener('click', () => selectTask(id));
+    button.addEventListener('click', () => {
+      if (id === 16) document.getElementById('tracking').click();
+      else selectTask(id);
+    });
     taskButtons.set(id, button);
     options.appendChild(button);
   }
@@ -210,9 +244,10 @@ function writeOutput(source, message, level = 'info', record = true) {
   line.className = 'console-line';
   line.dataset.level = level;
   const stamp = document.createElement('span');
-  stamp.className = 'console-source';
-  stamp.textContent = `${new Date().toLocaleTimeString()} ${source}`;
-  line.append(stamp, document.createTextNode(message));
+  stamp.className = 'log-source';
+  stamp.dataset.source = source;
+  stamp.textContent = source;
+  line.append(new Date().toLocaleTimeString('en-GB') + ' ', stamp, ' · ' + message);
   consoleOutput.append(line);
   if (consoleOutput.childElementCount > 120) consoleOutput.firstElementChild.remove();
   if (atEnd) consoleOutput.scrollTop = consoleOutput.scrollHeight;
@@ -240,9 +275,10 @@ const recordButton = document.getElementById('record');
 function renderRecording(state) {
   recordingReady = true;
   recordingActive = state.active;
+  document.getElementById('record-indicator').dataset.recording = String(recordingActive);
   recordButton.setAttribute('aria-pressed', String(recordingActive));
-  recordButton.textContent = recordingActive ? 'RECORD ●' : 'RECORD';
-  recordButton.title = recordingActive ? 'Stop recording · Alt+R' : 'Start recording · Alt+R';
+  recordButton.textContent = recordingActive ? 'STOP REC' : 'RECORD';
+  recordButton.title = recordingActive ? 'Stop recording' : 'Start recording';
   recordButton.disabled = recordingPending || manualControlsLocked();
   const label = document.getElementById('recording-status');
   recordingClock = {at: performance.now(), state};
@@ -306,10 +342,12 @@ async function pollRecording() {
     const response = await fetch('/api/recording', {signal: AbortSignal.timeout(3000)});
     if (!response.ok) throw new Error('Recording status unavailable.');
     const state = await response.json();
-    if (!recordingPending) renderRecording(state);
+    if (!sessionStopped && !recordingPending) renderRecording(state);
   } catch (error) {
     if (!stopping && !sessionStopped) {
       recordingReady = false;
+      recordingClock = null;
+      document.getElementById('record-indicator').dataset.recording = 'false';
       document.getElementById('recording-status').textContent = error.message;
       recordButton.disabled = true;
     }
@@ -416,24 +454,6 @@ document.querySelectorAll('button[data-key]').forEach(btn => {
     if (e.clientX < rect.left || e.clientX > rect.right ||
         e.clientY < rect.top || e.clientY > rect.bottom) release(e);
   });
-  if (key === 'flex_water' || key === 'flex_gas') {
-    btn.addEventListener('keydown', e => {
-      if (!['Space', 'Enter'].includes(e.code)) return;
-      e.preventDefault();
-      if (e.repeat || btn.disabled || !stateFeedReady || held.has(key) || interrupting || stopping) return;
-      const owner = `spray:${e.code}`;
-      held.set(key, owner);
-      btn.dataset.held = 'true';
-      sendKey(key, true, owner);
-    });
-    document.addEventListener('keyup', e => {
-      if (held.get(key) !== `spray:${e.code}`) return;
-      e.preventDefault();
-      held.delete(key);
-      delete btn.dataset.held;
-      sendKey(key, false);
-    });
-  }
 });
 
 function releaseKeys() {
@@ -444,15 +464,25 @@ function releaseKeys() {
 async function stopSession() {
   if (manualControlsLocked()) return;
   stopping = true;
+  stopZoom();
   stopTaskZoom();
   document.getElementById('stop').disabled = true;
   document.getElementById('interrupt').disabled = true;
-  held.clear();
+  releaseKeys();
+  applyTaskLock();
   writeOutput('APP', 'Stop requested. Ending the control session.');
   if (await post('/api/cmd/stop')) {
     sessionStopped = true;
+    cameraImage.removeAttribute('src');
+    document.getElementById('camera-placeholder').textContent = 'Session ended';
+    document.getElementById('frame-info').textContent = '—';
+    document.getElementById('listen').disabled = true;
+    document.getElementById('distortion-toggle').disabled = true;
+    perceptionToggle.disabled = flowToggle.disabled = true;
+    categoryButtons.forEach(button => { button.disabled = true; });
     recordingActive = false;
     recordingClock = null;
+    document.getElementById('record-indicator').dataset.recording = 'false';
     recordButton.disabled = true;
     recordButton.setAttribute('aria-pressed', 'false');
     recordButton.textContent = 'RECORD';
@@ -468,6 +498,9 @@ async function stopSession() {
 async function interruptMotion() {
   if (interrupting || stopping) return;
   interrupting = true;
+  interruptGeneration++;
+  freedriveWanted = false;
+  stopZoom();
   stopTaskZoom();
   applyTaskLock();
   const button = document.getElementById('interrupt');
@@ -494,6 +527,15 @@ async function calibrateFlex() {
     if (await post('/api/flex/calibrate', {degrees})) delete field.dataset.dirty;
   }
 }
+document.getElementById('interrupt').addEventListener('click', interruptMotion);
+document.getElementById('stop').addEventListener('click', stopSession);
+document.getElementById('arm-freedrive').addEventListener('click', toggleFreedrive);
+document.getElementById('calibrate').addEventListener('click', calibrateFlex);
+document.getElementById('arm-mode').addEventListener('click', () => post('/api/mode/arm'));
+document.getElementById('arm-reset').addEventListener('click', () => post('/api/cmd/reset'));
+document.getElementById('flex-return-zero').addEventListener('click', () => post('/api/flex/return_zero'));
+document.getElementById('flex-recheck').addEventListener('click', () => post('/api/flex/recheck_startup'));
+
 window.addEventListener('blur', () => { releaseKeys(); releaseFreedrive(); });
 window.addEventListener('pagehide', () => { releaseKeys(); releaseFreedrive(); });
 document.addEventListener('visibilitychange', () => {
@@ -513,18 +555,22 @@ async function pollState() {
   try {
     const response = await fetch('/api/state', {signal: AbortSignal.timeout(3000)});
     if (!response.ok) throw new Error('State unavailable');
-    renderState(await response.json());
+    const state = await response.json();
+    if (sessionStopped) return;
+    renderState(state);
     reportStatus('state-feed', 'APP', '');
   } catch (e) {
+    if (sessionStopped) return;
     stateFeedReady = false;
     renderMeasurements();
     renderStatusBar({});
     renderTask(null);
+    document.getElementById('procedure-status').textContent = '';
     document.getElementById('task-status').title = 'Task status unavailable; manual controls locked.';
     syncDeviceLimits('arm', null, null, null, false, false);
     syncDeviceLimits('flex', null, null, null, false, false);
     pullOutButton.disabled = true;
-    ['bird-eye', 'pull-out', 'tracking', 'clean-lens', 'water-spray', 'gas-spray'].forEach(id => {
+    ['pull-out', 'tracking', 'water-spray', 'gas-spray'].forEach(id => {
       document.getElementById(id).disabled = true;
       delete document.getElementById(id).dataset.activity;
     });
@@ -534,7 +580,7 @@ async function pollState() {
     document.querySelectorAll('button[data-key]').forEach(button => { button.disabled = true; });
     if (!stopping) reportStatus('state-feed', 'APP', `Control state unavailable. ${e.message}`, 'error');
   }
-  setTimeout(pollState, 200);
+  if (!sessionStopped) setTimeout(pollState, 200);
 }
 
 const speedFieldIds = {arm: 'arm-linear-speed', flex: 'flex-speed'};
@@ -633,59 +679,52 @@ function placeMarker(marker, x, y) {
   marker.style.top = `${50 - y * 40}%`;
 }
 
-function renderMotionPlot(id, point, limit, label, roll = null, outsideCone = null) {
+function renderMotionPlot(id, point, limit, roll = null, outsideCone = null) {
   const plot = document.getElementById(id);
-  const field = plot.querySelector('.plot-field');
   const tip = plot.querySelector('.plot-tip');
   const rollAvailable = Number.isFinite(roll);
   const limited = limit > 0;
   const magnitude = point && Math.hypot(...point);
   const outside = outsideCone ?? (limited && magnitude > limit + 0.01);
-  field.dataset.limited = String(limited);
-  field.dataset.outside = String(outside);
+  plot.dataset.outside = String(outside);
   plot.dataset.available = String(Boolean(point) || rollAvailable);
   tip.hidden = !point;
   if (point) {
     const scale = Math.max(limited ? limit : Math.max(10, Math.ceil(magnitude / 10) * 10), magnitude / 1.15);
     placeMarker(tip, point[0] / scale, point[1] / scale);
   }
-  const boundary = limited ? `${Number(limit.toFixed(1))}° limit` :
-    limit === 0 ? 'No software limit' : 'Limit —';
-  const reading = plot.querySelector('.plot-reading');
-  const detail = outsideCone ? ' · Outside limit. Jog inward.' : '';
-  reading.textContent = `${label} ${formatReading(magnitude, '°', outsideCone ? 2 : 1) ?? '—'} · ${boundary}${detail}`;
-  reading.classList.toggle('unavailable', !point && rollAvailable);
-  const rollMarker = plot.querySelector('.plot-roll');
+  plot.title = outside ? 'Outside limit. Jog inward.' : '';
+  const rollMarker = plot.querySelector('.roll');
   if (rollMarker) {
     rollMarker.hidden = !rollAvailable;
     if (rollAvailable) {
       const heading = roll * Math.PI / 180;
       placeMarker(rollMarker, -0.88 * Math.sin(heading), -0.88 * Math.cos(heading));
     }
-    const rollReading = plot.querySelector('.plot-roll-reading');
-    rollReading.textContent = `Roll ${formatReading(roll, '°', 1) ?? '—'}`;
-    rollReading.classList.toggle('unavailable', Boolean(point) && !rollAvailable);
   }
 }
 
 function renderMeasurements(s = {}) {
-  const names = ['J1 pan', 'J2 lift', 'J3 elbow', 'J4 wr1', 'J5 wr2', 'J6 wr3'];
-  renderReadings('arm-state', names.map((name, index) => {
+  document.querySelectorAll('.flex-joints span').forEach((span, index) => {
     const degrees = s.joints_deg?.[index];
     const angle = formatReading(degrees, '°', 1);
-    return [name, degrees >= 0 && angle !== null ? `+${angle}` : angle];
-  }));
+    span.textContent = angle === null ? '—' : (degrees >= 0 ? '+' : '') + angle;
+  });
+  const xyz = s.endoscope_link_pose_base?.position_m;
+  document.getElementById('link-position').textContent = xyz?.length === 3 && xyz.every(Number.isFinite)
+    ? xyz.map(v => v.toFixed(3)).join(' · ') + ' m' : '—';
   const armMode = document.getElementById('arm-mode');
-  armMode.textContent = !s.arm_mode ? 'Toggle mode' : s.arm_mode === 'rcm' ? 'RCM' : 'Linear';
+  armMode.textContent = !s.arm_mode ? 'Toggle mode' : s.arm_mode === 'rcm' ? 'RCM MODE' : 'LINEAR MODE';
   armMode.setAttribute('aria-pressed', String(s.arm_mode === 'rcm'));
 
   const rcm = s.arm_mode === 'rcm' ? s.rcm_tip_angles : null;
-  renderMotionPlot('rcm-plot', rcm, s.rcm_cone_deg, 'Tilt',
-    null, s.rcm_outside_cone);
+  renderMotionPlot('rcm-plot', rcm, s.rcm_cone_deg, null, s.rcm_outside_cone);
+  document.getElementById('rcm-tilt').textContent = rcm ? formatReading(Math.hypot(...rcm), '°', 1) : '—';
+  document.getElementById('arm-limit-value').textContent = formatReading(s.rcm_cone_deg, '°', 0) ?? '—';
   const insertion = s.arm_mode === 'rcm' && Number.isFinite(s.rcm_insertion_m) ?
     Math.round(s.rcm_insertion_m * 10000) / 10 : null;
   const insertionText = formatReading(insertion, ' mm', 1) ?? '—';
-  document.getElementById('rcm-insertion').textContent = `Insertion ${insertion > 0 ? '+' : ''}${insertionText}`;
+  document.getElementById('rcm-insertion').textContent = `${insertion > 0 ? '+' : ''}${insertionText}`;
 
   const flex = s.flex_hardware;
   const roll = flex ? flex.roll : s.flex_base_yaw;
@@ -694,15 +733,15 @@ function renderMeasurements(s = {}) {
   const point = flex ? flex.bend_point : s.flex_model_bend_point;
   const planned = point && flex && (!flex.calibrated || flex.planned_feedback);
   const bendLabel = planned ? 'Planned bend' : point && !flex ? 'Modeled bend' : 'Bend';
-  renderMotionPlot('flex-plot', point ? [-point[0], point[1]] : null, limit, bendLabel, roll);
+  renderMotionPlot('flex-plot', point ? [-point[0], point[1]] : null, limit, roll);
 
   const flexState = document.getElementById('flex-state');
   flexState.title = planned ? `Planned positions relative to ${flex.planned_zero ? 'the saved zero' : 'startup'}` :
     point && !flex ? 'Modeled FlexEndo positions' : '';
   renderReadings('flex-state', [
-    ['Roll', formatReading(roll, '°')],
-    ['Bend', formatReading(bend, '°')],
-    ['Limit', limit === 0 ? 'Uncapped' : formatReading(limit, '°')]
+    [bendLabel, formatReading(bend, '°', 1)],
+    ['Roll', formatReading(roll, '°', 1)],
+    ['Bend limit', limit === 0 ? 'Uncapped' : formatReading(limit, '°', 0)]
   ]);
   document.getElementById('tendon-label').textContent = flex ? 'Tendon ΔL (mm)' : 'Tendon length (mm)';
   renderReadings('tendons', ['R', 'G', 'B', 'Y'].map((name, index) => {
@@ -736,7 +775,9 @@ function renderState(s) {
   const hardware = Boolean(flex);
   document.getElementById('flex-model-controls').hidden = hardware;
   document.getElementById('flex-hardware-controls').hidden = !hardware;
-  document.getElementById('flex-roll-shortcut').hidden = !hardware;
+  robotAvailable = hardware || s.arm_enabled === true;
+  document.getElementById('flex-return-zero').hidden = !hardware;
+  if (!hardware) document.getElementById('flex-recheck').hidden = true;
   document.getElementById('flex-calibration').hidden = !hardware;
   const tracking = document.getElementById('tracking');
   const flexReady = hardware && flex.connected && flex.positioning_ready && !flex.fault;
@@ -746,7 +787,8 @@ function renderState(s) {
   const controlsAvailable = !manualControlsLocked() && !s.stopping && !s.interrupting && !freedriveBusy && !freedrivePending;
   const freedriveButton = document.getElementById('arm-freedrive');
   freedriveButton.setAttribute('aria-pressed', String(freedriveActive));
-  freedriveButton.title = freedriveActive ? 'Exit Freedrive and hold the current pose' : 'Enter hand guiding; hold Alt+Shift+F for keyboard Freedrive';
+  freedriveButton.textContent = freedriveActive ? 'EXIT FREEDRIVE' : 'FREEDRIVE';
+  freedriveButton.title = freedriveActive ? 'Exit Freedrive and hold the current pose' : 'Enter hand guiding';
   freedriveButton.disabled = manualControlsLocked() || freedrivePending || s.freedrive_transition === true ||
     (!freedriveActive && (!s.arm_enabled || !armReady || s.arm_moving !== false || sprayBusy ||
       s.pull_out_active || s.tracking || (hardware && (!flex.connected || flex.fault ||
@@ -773,20 +815,17 @@ function renderState(s) {
     !scopeVisionEnabled || Boolean(currentTask?.error) || (currentTask?.id !== 16 &&
       (!flexReady || !flex.tracking_horizon_supported || !rcmReady || selectedCategory === null));
   reportStatus('tracking', 'TRACKING', flex?.tracking_state);
-  const birdEye = document.getElementById('bird-eye');
-  birdEye.disabled = !limitEditable || !armReady || (hardware && (!flexReady || flex.busy || flex.tracking));
   const readyToWithdraw = s.pull_out_state === 'ready';
   pullOutButton.disabled = pullOutPending || !limitEditable || !rcmReady || s.arm_moving !== false ||
     (s.pull_out_active && !readyToWithdraw) ||
     (hardware && (!flexReady || (flex.busy && !readyToWithdraw) || flex.tracking));
-  setActivity(birdEye, s.bird_eye_state);
   setActivity(pullOutButton, {preparing: 'moving', retracting: 'moving'}[s.pull_out_state] || s.pull_out_state);
   setActivity(tracking, flex?.tracking_indicator);
   const instruction = {preparing: 'Pull Out: moving to zero.',
-    ready: 'At zero. Verify straightness and a clear path; press PULL OUT or Alt+P again to withdraw.',
+    ready: 'At zero. Verify straightness and a clear path; press PULL OUT again to withdraw.',
     retracting: 'Pull Out: withdrawing.', complete: 'Pull Out complete.'}[s.pull_out_state] || '';
-  document.getElementById('procedure-status').textContent =
-    flex?.spray_action === 'clean lens' ? flex.spray_message : instruction;
+  document.getElementById('procedure-status').textContent = s.rcm_outside_cone
+    ? 'Outside RCM limit. Jog inward.' : flex?.spray_action === 'clean lens' ? flex.spray_message : instruction;
 
 
   if (flex) {
@@ -827,11 +866,6 @@ function renderState(s) {
   }
   const sprayReady = controlsAvailable && flex?.connected && !flex.fault && !flex.spray_error &&
     !flex.busy && flex.moving === false && !flex.tracking && (s.arm_enabled === false || (armReady && s.arm_moving === false));
-  const cleanActive = flex?.spray_action === 'clean lens';
-  const cleanButton = document.getElementById('clean-lens');
-  cleanButton.disabled = !controlsAvailable || (!cleanActive && !(sprayReady && flex.water_ready && flex.gas_ready));
-  cleanButton.setAttribute('aria-pressed', String(cleanActive));
-  setActivity(cleanButton, cleanActive ? 'moving' : '');
   [['water-spray', 'water spray', 'water_ready'], ['gas-spray', 'gas spray', 'gas_ready']].forEach(([id, action, capability]) => {
     const button = document.getElementById(id);
     const active = flex?.spray_action === action;
@@ -849,7 +883,7 @@ function renderState(s) {
     !flex.water_ready && flex.gas_ready ?
     'Water pump unavailable (GTS axis 6). Check pump power and the driver console.' : '', 'warning');
   applyTaskLock();
-  const taskZoom = [3, 4].includes(currentTask?.id) || taskPending;
+  const taskZoom = [3, 4].includes(currentTask?.id) || taskPending || stopping || sessionStopped;
   zoomSlider.disabled = taskZoom;
   zoomPresets.forEach(button => { button.disabled = taskZoom; });
   zoomIn.disabled = taskZoom || cameraZoom === 2;
@@ -868,11 +902,6 @@ function setActivity(button, state) {
 }
 
 const cameraImage = document.getElementById('camera-feed');
-const zoomControls = document.getElementById('camera-zoom-controls');
-// Keep zoom controls aligned with the camera viewport as the workspace resizes.
-new ResizeObserver(([entry]) => {
-  zoomControls.style.width = `${entry.borderBoxSize[0].inlineSize}px`;
-}).observe(cameraImage.parentElement);
 const zoomSlider = document.getElementById('camera-zoom');
 const zoomRatio = document.getElementById('camera-zoom-ratio');
 const zoomIn = document.getElementById('zoom-in');
@@ -978,7 +1007,7 @@ function syncTaskZoom(task, animate = true) {
 function setCameraZoom(value, taskControlled = false, publish = true) {
   if (!Number.isFinite(value)) return;
   cameraZoom = Math.min(2, Math.max(1, value));
-  const label = `${Number(cameraZoom.toFixed(2))}x`;
+  const label = `${Number(cameraZoom.toFixed(2))}×`;
   // Enlarge around the center; the camera viewport clips the outer image.
   cameraImage.style.transform = `scale(${cameraZoom})`;
   if (publish && !taskControlled) queueCameraZoom(cameraZoom);
@@ -1030,11 +1059,6 @@ function startZoom(direction, owner) {
       if (zoomOwner === event.pointerId) stopZoom();
     });
   });
-  button.addEventListener('keydown', event => {
-    if (!['Space', 'Enter'].includes(event.code)) return;
-    event.preventDefault();
-    if (!event.repeat && !button.disabled) startZoom(direction, event.code);
-  });
   button.addEventListener('blur', stopZoom);
   // Assistive technology and programmatic clicks have no pointer press.
   button.addEventListener('click', event => {
@@ -1043,9 +1067,6 @@ function startZoom(direction, owner) {
       setCameraZoom(cameraZoom + direction * 0.01);
     }
   });
-});
-document.addEventListener('keyup', event => {
-  if (zoomOwner === event.code) stopZoom();
 });
 window.addEventListener('blur', () => { stopZoom(); stopTaskZoom(); });
 document.addEventListener('visibilitychange', () => {
@@ -1132,9 +1153,10 @@ function renderPerception(camera) {
     ({ready:'Ready', loading:'Loading', error:'Error'})[camera.vision_status] || 'Unavailable';
   setStatusChip('scope-status', vision, vision === 'Error' ? 'error' : vision === 'Ready' ? 'ok' : '');
   const full = perceptionMode === 'full';
-  const flowEnabled = camera.flow_enabled !== false;
+  const flowEnabled = scopeEnabled && camera.flow_enabled !== false;
   document.getElementById('category-options').dataset.mode = perceptionMode;
-  perceptionToggle.setAttribute('aria-pressed', String(!full));
+  perceptionToggle.textContent = !scopeEnabled ? 'SCOPE OFF' : full ? 'FULL MODE' : 'TEST MODE';
+  perceptionToggle.setAttribute('aria-pressed', String(scopeEnabled && full));
   perceptionToggle.disabled = !scopeEnabled || currentTask?.id === 16 || taskPending || categoryPending > 0 || stopping;
   perceptionToggle.title = scopeEnabled
     ? full ? 'Switch to test bounding-box detection' : 'Switch to full surgical segmentation and stage recognition'
@@ -1149,10 +1171,24 @@ function renderPerception(camera) {
     !scopeEnabled ? 'SCOPE disabled · Preview only' :
       `${full ? 'Full · masks' : 'Test · boxes'}${camera.vision_status === 'loading' ? ' · Loading…' : camera.vision_status === 'error' ? ' · Unavailable' : ''}`;
   renderSurgicalStage(camera);
+  const stage = camera.stage?.top3?.[0];
+  const details = document.getElementById('stage-details');
+  details.hidden = !full || !scopeEnabled || !stage;
+  if (!details.hidden) {
+    const phase = camera.stage.phases?.find(item => item.id === stage.id);
+    document.getElementById('stage-summary').textContent =
+      `Stage ${stage.id} · ${phase?.name || ''} · ${Math.round(stage.prob * 100)}%`;
+  }
+  document.getElementById('frame-info').textContent = camera.ready && camera.capture_size
+    ? camera.capture_size.join(' × ') + (Number.isFinite(camera.stream_fps) ? ` · ${camera.stream_fps} fps` : '') : '—';
+  document.getElementById('camera-placeholder').textContent = camera.error || 'Waiting for camera…';
+  document.getElementById('category-count').textContent = scopeEnabled ? `YOLO · ${categoryButtons.size} classes` : 'Preview only';
+  document.getElementById('detection').textContent = scopeEnabled
+    ? categoryButtons.get(selectedCategory)?.dataset.label || 'All classes' : '';
 }
 
 function renderCamera(camera) {
-  if (camera.revision < viewRevision) return;
+  if (sessionStopped || camera.revision < viewRevision) return;
   viewRevision = camera.revision;
   if (camera.categories && JSON.stringify(camera.categories) !== categorySignature) renderCategoryButtons(camera.categories);
   selectedCategory = camera.category;
@@ -1161,7 +1197,7 @@ function renderCamera(camera) {
   categoryButtons.forEach((button, id) => {
     button.setAttribute('aria-pressed', String(id === selectedCategory));
   });
-  reportStatus('category', camera.scope_enabled === false ? 'SCOPE is disabled; camera preview only.' :
+  reportStatus('category', 'YOLO', camera.scope_enabled === false ? 'SCOPE is disabled; camera preview only.' :
     selectedCategory === null ? 'Showing all categories.' :
     `Showing ${categoryButtons.get(selectedCategory)?.dataset.label.toLowerCase() || 'selected category'}.`);
 
@@ -1218,10 +1254,21 @@ async function pollCamera() {
     const camera = await response.json();
     if (!categoryPending) renderCamera(camera);
   } catch (error) {
+    if (sessionStopped) return;
+    scopeVisionEnabled = false;
+    cameraImage.removeAttribute('src');
+    document.getElementById('camera-placeholder').textContent = 'Camera unavailable';
+    document.getElementById('frame-info').textContent = '—';
+    document.getElementById('stage-details').hidden = true;
+    document.getElementById('stage-status').hidden = false;
+    document.getElementById('stage-status').textContent = 'Stage unavailable';
+    document.getElementById('distortion-toggle').disabled = true;
+    perceptionToggle.disabled = flowToggle.disabled = true;
+    applyTaskLock();
     setStatusChip('scope-status', 'Unavailable', 'warning');
     if (!stopping) reportStatus('camera-state', 'CAMERA', error.message, 'error');
   }
-  setTimeout(pollCamera, 400);
+  if (!sessionStopped) setTimeout(pollCamera, 400);
 }
 
 function renderCategoryButtons(categories) {
@@ -1236,16 +1283,9 @@ function renderCategoryButtons(categories) {
     button.dataset.label = label;
     button.style.setProperty('--class-color', color);
     button.setAttribute('aria-pressed', 'false');
-    const swatch = document.createElement('span');
-    swatch.className = 'swatch';
-    swatch.setAttribute('aria-hidden', 'true');
-    const number = document.createElement('span');
-    number.className = 'category-id';
-    number.textContent = id;
-    const labelText = document.createElement('span');
-    labelText.className = 'category-label';
-    labelText.textContent = label;
-    button.append(swatch, labelText, number);
+    button.dataset.id = id;
+    button.title = `${id} · ${label}`;
+    button.textContent = label;
     button.addEventListener('click', () => changeCategory(id));
     categoryButtons.set(id, button);
     options.appendChild(button);

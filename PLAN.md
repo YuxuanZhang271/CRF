@@ -1,13 +1,13 @@
 # CRF 后续开发计划
 
-后续重点是把 Scrub Nurse 的传感器、机器人状态、感知结果和通信事件送入 FlexEndo 所属 Broker，并统一录制、回放和分析；同时让 Scrub Nurse 真正执行 Task 0 STOP。主程序继续通过 [PowerShell 启动器](README.md#run)启动，保留三个公开开关。
+后续重点是把 Scrub Nurse 的传感器、机器人状态、感知结果和通信事件送入 FlexEndo 所属 Broker，并统一录制、回放和分析；同时让 Scrub Nurse 真正执行 Task 0 STOP。主程序继续通过 [PowerShell 启动器](README.md#run)启动，支持三个组件禁用开关和独立的 `-VoiceOnly` 模式。
 
 ## 0. 当前基线（已完成项，仅作现状记录）
 
 | 范围 | 当前实现 | 尚未覆盖 |
 |---|---|---|
 | FlexEndo Broker | Windows 后端托管 Mosquitto，Paho MQTT 5 客户端连接本机 Broker；按配置绑定地址，并使用 ACL 与配对凭据。 | 暂无 Scrub Nurse 全量遥测发布/订阅 Topic。 |
-| 远端任务 | WebUI 将 Reset、Grab、Give 送至 Scrub Nurse；Give 是关联的 `grasp`、`deliver` 两步。实时状态与首响 latency 可显示。 | `ScrubNurse.snapshot()` 和 MQTT latency 未写入 session recording。 |
+| 远端任务 | WebUI 和集成语音通过同一任务协调器将 Reset、Grab、Give 送至 Scrub Nurse；Give 是关联的 `grasp`、`deliver` 两步。实时状态与首响 latency 可显示。 | `ScrubNurse.snapshot()` 和 MQTT latency 未写入 session recording。 |
 | Task 0 | Windows 端 Task 0 会独立发送高优先级 `action=stop` 请求，并保留本机停止路径。 | 原 Scrub Nurse 网关/控制器不实现此 MQTT 动作；请求不等于远端停机确认。 |
 | 录制与回放 | [Recorder](src/utilities/runtime/status.py) schema v3 使用分段 JSONL、单调/UTC 时间、20 Hz 本机状态、JPEG 旁路、麦克风 PCM、LLM/任务/命令/日志/性能事件；旧录制由 [viewer](src/utilities/recording/viewer.py) 回放。 | 未录制 Scrub Nurse 实时数据；没有 RGB-D depth、Scrub Nurse 臂/夹爪遥测、器械识别与手部定位流。 |
 | Scrub Nurse 源码 | [ROS 2 源码树](src/scrub_nurse_robo/README.md) 是保留的原始快照，不是 Windows App 的运行依赖。 | 后续 Scrub Nurse 发布器应在可部署的 Scrub Nurse 工作区实现；不要把快照改造成 Windows 依赖，也不要在此仓库配置/运行其 ROS 测试。 |
@@ -161,7 +161,7 @@ FlexEndo 是 session、Broker 和录制的所有者；Scrub Nurse 发布本机�
 | 17 Grab | 选择器械后单独抓取 | `grasp` | 器械标识 |
 | 18 Give | 后端串联抓取与递送 | 第一步 `grasp`，第二步 `deliver` | 第一步器械标识，第二步 `null` |
 
-远端 Reset/Grab/Give 只允许 WebUI 通过 `POST /api/scrub-nurse/task` 请求；不允许 LLM、快捷键或回放直接派发远端动作。白名单、握手、revision、多窗口和在途请求由后端重复校验。支持的器械为 `clip`、`curved_grasper`、`forceps`、`gauze`、`laparoscopic_scissors`、`mayo_scissors`、`needle_holder`、`straight_grasper`。
+远端 Reset/Grab/Give 由 WebUI 通过 `POST /api/scrub-nurse/task` 请求，或由已开启 LISTEN 的集成语音服务请求。两者共用 `TaskCoordinator.select_scrub`，仅由 MQTT 工作线程发包。快捷键和回放不能派发这些动作。白名单、握手、revision、多窗口和在途请求由后端重复校验。支持的器械为 `clip`、`curved_grasper`、`forceps`、`gauze`、`laparoscopic_scissors`、`mayo_scissors`、`needle_holder`、`straight_grasper`。
 
 ### 4.2 Task 18 的两步流程（现状约束）
 
@@ -227,7 +227,7 @@ Windows 端已独立排队并发送 STOP；Scrub Nurse 端还不能接收并安�
 - [ ] **网关优先接收。** 让 `action=stop,target=null` 走独立高优先级路径，可在 Reset/Grasp/Deliver 在途时接受，不因普通 `inflight` 返回 `BUSY`。STOP 使用独立 request ID/sequence/event sequence；重复 request ID 幂等，不重复触发有害动作，并能按原请求 Query。
 - [ ] **连接控制器取消。** 在 Scrub Nurse coordinator 中屏蔽未发送的后续任务（尤其 Give 的递送步骤）；取消所有活动的 MoveIt/trajectory 目标，调用现有 grasp/delivery stop 入口和底层机器人 stop/hold 接口。保留任务与 goal ID，管理迟到的 Goal acceptance/result，避免旧 callback 恢复运动。
 - [ ] **夹爪状态不作猜测。** STOP 默认只停止运动并保持当前夹爪状态；不得因 Stop 自动张开或释放器械。若特定夹爪动作本身正在执行，明确处理策略并在协议结果中报告实际状态。
-- [ ] **返回真实确认。** 依次发布匹配的 `ACCEPTED` / `RUNNING` / 终态。只有控制器停止成功且新鲜实测反馈满足定义好的停稳阈值和持续时间，才能 `SUCCEEDED`, `code=OK`。建议 result 含 `stopped`、`motion_state`、被取消 request/goal IDs、反馈时间/新鲜度、实测最大关节速度和持续停稳时间。无反馈、超时或状态冲突回 `UNKNOWN`/`FAILED`，绝不伪报成功。
+- [ ] **返回真实确认。** 依次发布匹配的 `ACCEPTED` / `RUNNING` / 终态。只有控制器停止成功且新鲜实测反馈满足定义好的停稳阈值和持续时间，才能 `SUCCEEDED`, `code=OK`。按[通信协议](src/scrub_nurse_robo/ros2_ws/communication_protocol.md)，result 必须含 `stopped: true` 和 `motion_state: STOPPED`。建议另附被取消 request/goal IDs、反馈时间/新鲜度、实测最大关节速度和持续停稳时间。无反馈、超时或状态冲突回 `UNKNOWN`/`FAILED`，绝不伪报成功。
 - [ ] **优先级和边界。** STOP 不得等待语音、LLM、规划线程或普通命令队列；中断后旧任务响应仍按原 request ID 保存。软件 STOP 不是安全认证急停；保留实体 E-stop/安全控制器作为独立保护。远端失联时 WebUI 继续显示未确认，不能推断已停稳。
 - [ ] **测试与验收。** 在可部署 Scrub Nurse 分支的假控制器/模拟网关测试：空闲 Stop、每种在途动作 Stop、并发/重复 Stop、迟到响应、断线/重连/Query、控制器取消拒绝、反馈 stale、反馈未停稳和夹爪保持。用双机测试验证 BUSY 不阻断 STOP、原任务和 STOP 各自状态可查询；获准的实机验收须独立检查实际停稳和安全策略。
 

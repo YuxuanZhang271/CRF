@@ -1,9 +1,4 @@
-"""Optional acoustic language tags; the helper's words never select ASR text.
-
-The cached SenseVoice CTC model supplies only a full-input language tag. Qwen
-still produces the sole final transcript. Loading and inference are off the
-audio receive loop, on the same explicitly selected physical ASR GPU.
-"""
+"""SenseVoice acoustic language hints and optional CPU-only display drafts."""
 from __future__ import annotations
 from .paths import model_path, worker_path
 
@@ -24,6 +19,9 @@ import time
 import numpy as np
 
 from .asr_backend import WHISPER
+
+
+MAX_DRAFT_SAMPLES = 6 * 16000
 
 
 class AcousticLanguageHint:
@@ -112,12 +110,15 @@ class AcousticLanguageHint:
         if self._cpu_stderr is not None:
             self._cpu_stderr.close();self._cpu_stderr = None
 
-    async def _cpu_predict(self, pcm):
-        """Encode PCM16 for a single language query and return the worker's hint."""
-        self._cpu_process.stdin.write((json.dumps({'op':'classify',
+    async def _cpu_query(self, op, pcm):
+        """Exchange one framed request with the owned CPU worker."""
+        self._cpu_process.stdin.write((json.dumps({'op':op,
             'pcm16_b64':base64.b64encode(pcm).decode('ascii')})+'\n').encode())
         await self._cpu_process.stdin.drain()
-        return (await self._cpu_read(15))['hint']
+        return await self._cpu_read(15)
+
+    async def _cpu_predict(self, pcm):
+        return (await self._cpu_query('classify', pcm))['hint']
 
     def _load(self):
         """Load, validate, and warm the SenseVoice helper with no auxiliary transcription models."""
@@ -142,6 +143,7 @@ class AcousticLanguageHint:
         # Project just that position: no word-frame CTC probabilities, greedy
         # transcript or beam search are needed for this helper.
         original_projection = self._model.model.ctc.log_softmax
+        self._full_projection = original_projection
 
         def language_projection(encoded):
             """Project only the first encoder position and retain its peak language probability."""
@@ -151,6 +153,60 @@ class AcousticLanguageHint:
 
         self._model.model.ctc.log_softmax = language_projection
         self._predict(bytes(32000))  # Warm outside the measured audio session.
+
+    def _preview(self, pcm):
+        """Decode greedy CTC on a bounded window in the synchronous CPU worker."""
+        self._validate_draft_pcm(pcm)
+        started = time.monotonic()
+        ctc = self._model.model.ctc
+        language_projection = ctc.log_softmax
+        ctc.log_softmax = self._full_projection
+        try:
+            outputs = self._generate_pcm(pcm)
+        finally:
+            ctc.log_softmax = language_projection
+        return self._draft_result(outputs, pcm, started)
+
+    def _validate_draft_pcm(self, pcm):
+        if self.device != 'cpu' or not 0 < len(pcm) <= MAX_DRAFT_SAMPLES * 2 or len(pcm) % 2:
+            raise ValueError('CPU draft requires a PCM16 window of up to six seconds')
+
+    def _draft_result(self, outputs, pcm, started):
+        text = ' '.join(re.sub(r'<\|[^|]*\|>', '', str(row.get('text', ''))).strip() for row in outputs).strip()
+        return {'text': text, 'input_samples': len(pcm) // 2,
+                'inference_ms': (time.monotonic() - started) * 1000, 'device': 'cpu'}
+
+    def _predict_with_draft(self, pcm):
+        """Read language and a CTC draft from one CPU encoder pass."""
+        self._validate_draft_pcm(pcm)
+        started = time.monotonic()
+        model = self._model.model
+        language_projection = model.ctc.log_softmax
+        first_text = ''
+        posterior = 0.
+
+        def combined(encoded):
+            nonlocal first_text, posterior
+            first = language_projection(encoded)
+            token = int(first[0, 0].argmax().item())
+            if token != model.blank_id:
+                first_text = self._model.kwargs['tokenizer'].decode([token])
+            # Keep the existing full CTC projection for the draft. Dynamic
+            # INT8 scaling across frames can change if its input is sliced.
+            logits = self._full_projection(encoded)
+            peak, ids = logits[0, 4:].max(dim=-1)
+            emitted = peak[ids != model.blank_id]
+            if emitted.numel():
+                posterior = float(emitted.mean().exp().item())
+            return logits
+
+        model.ctc.log_softmax = combined
+        try:
+            outputs = self._generate_pcm(pcm)
+        finally:
+            model.ctc.log_softmax = language_projection
+        return {'hint': self._language_result(first_text, pcm, started),
+                'draft': {**self._draft_result(outputs, pcm, started), 'ctc_posterior': posterior}}
 
     def _frontend_options(self):
         """Supply feature dither at FunASR construction so it survives frontend resets."""
@@ -197,10 +253,8 @@ class AcousticLanguageHint:
                                 self._torch.cuda.empty_cache()
                     raise
 
-    def _predict(self, pcm):
-        """Compute only acoustic language evidence from PCM and apply the configured confidence threshold."""
+    def _generate_pcm(self, pcm):
         audio = np.frombuffer(pcm, dtype='<i2').astype(np.float32) / 32768.0
-        started = time.monotonic()
         with self._torch.inference_mode():
             outputs = self._model.generate(
                 input=audio, cache={}, language='auto', use_itn=False,
@@ -208,8 +262,18 @@ class AcousticLanguageHint:
             )
             if self.device.startswith('cuda:'):
                 self._torch.cuda.synchronize(self.device)
-        tags = [re.findall(r'<\|([^|]+)\|>', str(o.get('text', ''))) for o in outputs]
-        language = tags[0][0] if tags and tags[0] else None
+        return outputs
+
+    def _predict(self, pcm):
+        """Compute only acoustic language evidence from PCM and apply the configured confidence threshold."""
+        started = time.monotonic()
+        outputs = self._generate_pcm(pcm)
+        text = outputs[0].get('text', '') if outputs else ''
+        return self._language_result(text, pcm, started)
+
+    def _language_result(self, text, pcm, started):
+        tag = re.search(r'<\|([^|]+)\|>', str(text))
+        language = tag[1] if tag else None
         return {'source': 'SenseVoiceSmall_acoustic_language_only',
                 'native_language_tag': language,
                 'language_probability': self._language_probability,
@@ -234,6 +298,27 @@ class AcousticLanguageHint:
             except asyncio.CancelledError:
                 await inference
                 raise
+
+    async def _cpu_draft_query(self, operation, pcm):
+        """Drain the reply from an already reserved CPU worker even on cancellation."""
+        async with self._lock:
+            if self.device != 'cpu' or not self.is_loaded:
+                raise RuntimeError('CPU draft worker is not ready')
+            inference = asyncio.create_task(self._cpu_query(operation, pcm))
+            try:
+                return await asyncio.shield(inference)
+            except asyncio.CancelledError:
+                await inference
+                raise
+
+    async def preview(self, pcm):
+        """Run a display draft on an already reserved CPU worker."""
+        return (await self._cpu_draft_query('preview', pcm))['draft']
+
+    async def classify_with_draft(self, pcm):
+        """Return separate LID and draft evidence from the same encoder invocation."""
+        result = await self._cpu_draft_query('classify_with_draft', pcm)
+        return {**result['hint'], 'endpoint_draft': result['draft']}
 
     async def close(self):
         """Release the helper process or model and shut down its owned executor."""

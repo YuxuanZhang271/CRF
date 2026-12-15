@@ -102,6 +102,7 @@ class FlexEndoSettings:
     broker_host: str
     broker_port: int
     heartbeat_interval_s: int
+    allow_anonymous: bool | None
     web_host: str
     web_port: int
     flex_endo_enabled: bool
@@ -133,6 +134,8 @@ class FlexEndoSettings:
     state_hz: int
     llm_config_path: Path
     microphone: str | None
+    dual_mic: bool
+    reference_microphone: str | None
 
     def app_defaults(self):
         """Return the internal app defaults; explicit disable flags can only disable more."""
@@ -140,6 +143,7 @@ class FlexEndoSettings:
             'settings_path': str(self.profile_path),
             'mqtt_broker_host': self.broker_host,
             'mqtt_broker_port': self.broker_port,
+            'mqtt_allow_anonymous': self.allow_anonymous,
             'mqtt_heartbeat_interval_s': self.heartbeat_interval_s,
             'no_flex_endo': not self.flex_endo_enabled,
             'no_llm': not self.llm_enabled,
@@ -172,6 +176,8 @@ class FlexEndoSettings:
             'recording_state_hz': self.state_hz,
             'llm_config': self.llm_config_path,
             'microphone': self.microphone,
+            'dual_mic': self.dual_mic,
+            'reference_microphone': self.reference_microphone,
         }
 
 
@@ -210,14 +216,25 @@ def load_flex_endo_settings(config_dir=None):
     if re.fullmatch(r'[A-Z0-9]{4}', camera_fourcc) is None:
         raise ValueError(f'{path}.camera.fourcc: expected four uppercase letters or digits')
 
+    mqtt = value['mqtt']
+    if 'allow_anonymous' in mqtt and type(mqtt['allow_anonymous']) is not bool:
+        raise ValueError(f'{path}.mqtt.allow_anonymous: expected true or false')
+
+    dual_mic = voice.get('dual_mic', False)
+    if type(dual_mic) is not bool:
+        raise ValueError(f'{path}.voice.dual_mic: expected true or false')
+    reference = voice.get('reference_microphone')
+    if reference is not None:
+        reference = _string(reference, f'{path}.voice.reference_microphone')
     microphone = voice.get('microphone')
     if microphone is not None:
         microphone = _string(microphone, f'{path}.voice.microphone')
     return FlexEndoSettings(
         profile_path=path,
-        broker_host=_string(_object(value, 'mqtt', path)['broker_host'], f'{path}.mqtt.broker_host'),
-        broker_port=_integer(value['mqtt']['broker_port'], f'{path}.mqtt.broker_port', 1, 65535),
-        heartbeat_interval_s=_integer(value['mqtt']['heartbeat_interval_s'],
+        allow_anonymous=mqtt.get('allow_anonymous'),
+        broker_host=_string(mqtt['broker_host'], f'{path}.mqtt.broker_host'),
+        broker_port=_integer(mqtt['broker_port'], f'{path}.mqtt.broker_port', 1, 65535),
+        heartbeat_interval_s=_integer(mqtt['heartbeat_interval_s'],
                                        f'{path}.mqtt.heartbeat_interval_s', 1, 3600),
         web_host=_string(web.get('host'), f'{path}.web.host'),
         web_port=_integer(web.get('port'), f'{path}.web.port', 1, 65535),
@@ -255,7 +272,7 @@ def load_flex_endo_settings(config_dir=None):
                                  f'{path}.recording.segment_seconds', 1, 86400),
         state_hz=_integer(recording.get('state_hz'), f'{path}.recording.state_hz', 1, 1000),
         llm_config_path=_path(voice.get('settings'), f'{path}.voice.settings'),
-        microphone=microphone,
+        microphone=microphone, dual_mic=dual_mic, reference_microphone=reference,
     )
 
 

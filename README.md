@@ -14,23 +14,30 @@ The default planned-feedback mode controls physical motors. Verify the devices a
 .\src\flex_endo_robo\flex_endo\Start-FlexControl.ps1
 ```
 
-Optional switches disable components; they can be combined:
+Use the first three switches in any combination or select the dedicated voice launcher mode.
 
 | Switch | Effect |
 |---|---|
 | `-NoFlexEndo` | Do not connect the UR5 or flexible-endoscope hardware, and do not start the native Flex driver. Camera preview remains available. Remote Scrub Nurse controls are independent. |
 | `-NoLLM` | Do not start ASR or the language model. |
 | `-NoSCOPE` | Keep camera capture and preview, but disable computer-vision inference, stage recognition, and tracking. |
+| `-VoiceOnly` | Run speech, recording and Scrub Nurse MQTT without the local robots, camera or managed broker. Requires LLM enabled and conflicts with `-NoLLM`. |
 
-Per-PC settings are in `config/flex-endo.example.json` and `config/scrub-nurse.example.json`. Copy the full flex-endo example to the ignored `config/flex-endo.local.json` to customize that PC; the launcher and app read the same profile. The launcher also starts the local MQTT broker. See [Windows MQTT](src/utilities/mqtt_broker/README.md) for pairing and [Scrub Nurse](src/scrub_nurse_robo/README.md) for the separate Ubuntu source tree.
+Per-PC settings are in `config/flex-endo.example.json` and `config/scrub-nurse.example.json`. Copy the full flex-endo example to the ignored `config/flex-endo.local.json` to customize that PC; the launcher and app read the same profile. The integrated dashboard starts the local MQTT broker. See [Windows MQTT](src/utilities/mqtt_broker/README.md) for pairing and [Scrub Nurse](src/scrub_nurse_robo/README.md) for the separate Ubuntu source tree.
 
 The profile's `flex_driver.feedback` may be `Planned`, `Encoder`, or `Simulated`. `Planned` and `Encoder` control physical Flex hardware; `Simulated` simulates Flex only—the UR5 remains physical unless `-NoFlexEndo` is used.
 
-Open the dashboard at [http://127.0.0.1:8080](http://127.0.0.1:8080). **INTERRUPT** stops FlexEndo and requests a Scrub Nurse stop when online. **The supplied remote controller rejects STOP. Verify the remote robot separately.** Use **Ctrl+C** in the launcher terminal to end the local session.
+Open the dashboard at [http://127.0.0.1:8080](http://127.0.0.1:8080). **INTERRUPT** (or the dashboard’s only shortcut, `I`) stops FlexEndo and requests a Scrub Nurse stop when online. **The supplied remote controller rejects STOP. Verify the remote robot separately.** Use **Ctrl+C** in the launcher terminal to end the local session.
+
+For [Voice Only](src/llm/README.md#voice-only), use a separate [broker](src/utilities/mqtt_broker/standalone/README.md) matching the profile. LISTEN starts off. Turning it on allows real remote commands. **INTERRUPT** or `I` requests remote Stop even with LISTEN off. Check the remote result separately. Turning LISTEN off or closing Voice Only does not send Stop.
+
+```powershell
+.\src\flex_endo_robo\flex_endo\Start-FlexControl.ps1 -VoiceOnly
+```
 
 ## Recording
 
-Press **RECORD** or `Alt+R` to start or stop a session recording. Current recordings are local to the CRF application and include camera frames, system state, commands, detections, console messages, performance readings, and microphone audio. When ASR+LLM is enabled, voice recognition also maintains its separate archive under `logs/llm/archives/`.
+Press **RECORD** to start a session recording and **STOP REC** to save it. Voice Only saves microphone audio and speech/MQTT events. Integrated recordings include camera frames, system state, commands, detections, console messages, performance readings, and microphone audio. When ASR+LLM is enabled, voice recognition also maintains its separate archive under `logs/llm/archives/`.
 
 Run the standalone, read-only viewer from the repository root in the active `crf` environment, without starting the robot app:
 

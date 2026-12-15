@@ -31,11 +31,8 @@ class V15ASR(NativeASR):
 def build_asr(profile, *, device=DEFAULT_DEVICE):
     """Compose the requested ASR profile without loading models or starting a worker."""
     if profile == COMPACT_LORA_PROFILE:
-        asr = build_asr(GLOBAL_POSITION_PROFILE, device=device)
-        asr.worker_environment['STREAMINGCOMMAND_ASR_COMPACT_LORA'] = '1'
-        asr.status.update(asr_profile=profile, profile_version=ASR_PROFILE_VERSIONS[profile],
-                          memory_policy='single_engine_and_compact_domain_lora')
-        return asr
+        from .compact_asr import CompactASR
+        return CompactASR(device=device)
     if profile == GLOBAL_POSITION_PROFILE:
         from .asr_yue_recognition import global_position_policy
         asr = build_asr(WATER_COMMAND_PROFILE, device=device)
