@@ -6,6 +6,8 @@ CRF provides a browser dashboard for the UR5 arm, flexible endoscope, camera pre
 
 ## Run
 
+### Windows
+
 Run the launcher from the repository root in the active `crf` Conda environment. The default starts the full system: native Flex driver, UR5, flexible endoscope, camera, SCOPE vision, ASR+LLM, and dashboard. Full mode requires the configured x86 Flex driver (Debug by default) and a connected camera.
 
 The default planned-feedback mode controls physical motors. Verify the devices and workspace before launching.
@@ -33,6 +35,21 @@ For [Voice Only](src/llm/README.md#voice-only), use a separate [broker](src/util
 
 ```powershell
 .\src\flex_endo_robo\flex_endo\Start-FlexControl.ps1 -VoiceOnly
+```
+
+### Ubuntu (Scrub-Nurse)
+```bash
+cd ~/CRF/src/scrub_nurse_robo/ros2_ws
+
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+
+export SN_WORKSPACE_DIR="$PWD"
+export SN_MODEL_PATH="$HOME/CRF/models/scrub-nurse/yolo26-obbpose-cadaver.pt"
+export SN_MQTT_USERNAME=scrub-nurse
+export SN_MQTT_PASSWORD="$(cat ~/CRF/config/scrub-nurse.mqtt.secret)"
+
+ros2 launch sn_bringup full_system.launch.py     robot_ip:=169.254.81.250     mqtt_host:=192.168.31.59     mqtt_port:=1883     start_mic:=false     operation_mode:=test     2>&1 | tee ~/CRF/launch_test.log
 ```
 
 ## Recording

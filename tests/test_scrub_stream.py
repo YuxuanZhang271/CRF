@@ -185,6 +185,56 @@ class StreamTests(unittest.TestCase):
                 self.assertIn("LaunchConfiguration('mqtt_host')", first)
                 self.assertNotIn('SN_STREAM_TOKEN', first)
 
+    def test_bundled_no_mic_install(self):
+        from scrub_nurse_robo.ros2_ws.install_streaming import integrate, WORKSPACE
+
+        def write(path, data='fixture'):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(data, encoding="utf-8")
+
+        with tempfile.TemporaryDirectory() as folder:
+            repo = Path(folder)
+            ws = repo / 'src/scrub_nurse_robo/ros2_ws'
+            install = ws / 'install'
+            write(repo / 'src/utilities/scrub_stream/ros_observer.py')
+            launch = install / 'sn_bringup/share/sn_bringup/bringup/full_system.launch.py'
+            original = (WORKSPACE / 'src/sn_bringup/bringup/full_system.launch.py').read_text(encoding="utf-8")
+            write(launch, original)
+            with self.assertRaisesRegex(ValueError, 'bundled ur_dashboard_msgs'):
+                integrate(ws, repo, crf_no_mic=True)
+            for pkg in ('ur_dashboard_msgs', 'ur_controllers', 'ur_robot_driver'):
+                write(install / pkg / 'share' / pkg / 'package.sh')
+            for name in ('hand_landmarker.task', 'yolo26-obbpose-cadaver.pt'):
+                write(repo / 'models/scrub-nurse' / name)
+            hand = install / 'sn_hand_detect/share/sn_hand_detect'
+            write(hand / 'package.xml')
+            detector = install / 'sn_detection/lib/python3.10/site-packages/ultralytics'
+            vendor = repo / 'donor'
+            for name in ('__init__.py', 'nn/tasks.py', 'cfg/default.yaml'):
+                write(detector / name)
+                write(vendor / name)
+            for name in ('models/__init__.py', 'models/yolo/model.py', 'cfg/models/example.yaml'):
+                write(vendor / name)
+            with self.assertRaisesRegex(ValueError, 'ultralytics.models'):
+                integrate(ws, repo, crf_no_mic=True)
+            write(vendor / 'nn/tasks.py', 'different')
+            with self.assertRaisesRegex(ValueError, 'Incompatible'):
+                integrate(ws, repo, crf_no_mic=True, vendor=vendor)
+            self.assertEqual(launch.read_text(encoding="utf-8"), original)
+            write(vendor / 'nn/tasks.py')
+            integrate(ws, repo, crf_no_mic=True, vendor=vendor)
+            first = launch.read_text(encoding="utf-8")
+            integrate(ws, repo, crf_no_mic=True)
+            self.assertEqual(launch.read_text(encoding="utf-8"), first)
+            self.assertIn("'start_mic', default_value='false'", first)
+            self.assertNotIn('get_package_share_directory("wheeltec_mic_aiui")', first)
+            self.assertIn('"ros2", "run", "sn_detection", "grasp_pose_detect_node"', first)
+            self.assertEqual(first.count('additional_env={"SN_MODEL_PATH"'), 1)
+            self.assertEqual(first.count('utilities.scrub_stream.ros_observer'), 1)
+            self.assertTrue((hand / 'models/hand_landmarker.task').is_file())
+            self.assertTrue((detector / 'models/yolo/model.py').is_file())
+            self.assertTrue((detector / 'cfg/models/example.yaml').is_file())
+
     @patch.dict(os.environ, {'SN_STREAM_TOKEN': 'test-key', 'SN_MQTT_USERNAME': 'scrub-nurse',
                              'SN_MQTT_PASSWORD': 'loopback-test'})
     def test_automatic_pairing_through_managed_broker(self):
