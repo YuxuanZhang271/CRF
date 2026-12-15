@@ -84,7 +84,9 @@ async function pollStreams() {
   streamSamples = snapshot.telemetry || {};
   renderScrubTelemetry(streamSamples);
   const channels = snapshot.channels || {};
-  for (const channel of ['rgb', 'depth']) streamPreview(channel, snapshot.frames?.[channel], channels[channel]);
+  for (const channel of ['rgb', 'depth']) {
+    streamPreview(channel, snapshot.frames?.[channel], snapshot.errors?.[channel] || channels[channel]);
+  }
   const summary = document.getElementById('sn-stream-summary');
   const simulated = Object.values(streamSamples).some(s => s.data.source.kind === 'simulator');
   const online = Object.values(channels).filter(value => value === 'Connected').length;
@@ -99,6 +101,8 @@ async function pollStreams() {
     const scaling = live('robot.status')?.speedScaling;
     const number = (v, suffix) => Number.isFinite(v) ? v.toFixed(1) + suffix : '—';
     const values = [
+      ...(snapshot.endpoint ? [['Observer', snapshot.endpoint.host + ' · TCP ' + snapshot.endpoint.port]] : []),
+      ...Object.entries(snapshot.errors || {}),
       ['Camera', number(camera?.fps, ' fps')], ['RGB-D offset', number(camera?.syncMs, ' ms')],
       ['Replaced pairs', camera?.dropped ?? '—'], ['Encode', number(camera?.encodeMs, ' ms')],
       ['Inference', number(metrics?.inferenceMs, ' ms')], ['Speed scaling', number(scaling == null ? null : scaling * 100, '%')],

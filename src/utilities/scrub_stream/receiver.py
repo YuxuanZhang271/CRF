@@ -1,6 +1,7 @@
 """Independent reconnect loops. No MQTT, task or hardware dependencies."""
 from collections import deque
 import ipaddress
+import logging
 import os
 import threading
 import time
@@ -11,11 +12,25 @@ from .telemetry import CHANNELS, MEDIA, Telemetry
 from .wire import MAX_FRAME, MAX_JSON, decode, unpack
 
 
+def connection_error(exc):
+    """Keep credentials, remote response bodies and close reasons out of diagnostics."""
+    from websockets.exceptions import InvalidStatus
+    if isinstance(exc, InvalidStatus):
+        return f'WebSocket handshake rejected (HTTP {exc.response.status_code})'
+    if isinstance(exc, TimeoutError):
+        return 'Connection timed out'
+    if isinstance(exc, OSError):
+        code = getattr(exc, 'winerror', None) or exc.errno
+        return f'{type(exc).__name__} (OS error {code})' if code else type(exc).__name__
+    return type(exc).__name__
+
+
 class Receiver:
     def __init__(self, host, port, recorder=None, *, images=True):
         self.host, self.port, self.recorder = host, port, recorder
         self.auto = host == 'auto'
         self.endpoint = None if self.auto else host
+        self.errors = {}
         self.key = None
         self.lock = threading.Lock()
         self.done = threading.Event()
@@ -61,6 +76,7 @@ class Receiver:
     def _run(self, channel):
         from websockets.sync.client import connect
         from websockets.exceptions import WebSocketException
+        next_warning = 0
         while not self.done.is_set():
             with self.lock:
                 current = self.endpoint
@@ -77,6 +93,7 @@ class Receiver:
                     self.channels[channel] = 'Token required'
                 return
             headers = {'Authorization': 'Bearer ' + token} if token else {}
+            failure = None
             try:
                 with connect(f'ws://{host}:{self.port}/stream/{channel}', proxy=None,
                              additional_headers=headers, compression=None, max_queue=2,
@@ -84,6 +101,7 @@ class Receiver:
                              open_timeout=2, close_timeout=.5, ping_interval=3, ping_timeout=4) as ws:
                     with self.lock:
                         self.channels[channel] = 'Connected'
+                        self.errors.pop(channel, None)
                     while not self.done.is_set() and current == self.endpoint:
                         try:
                             message = ws.recv(timeout=.25)
@@ -91,18 +109,24 @@ class Receiver:
                             continue
                         if not self.done.is_set():
                             self.receive(channel, message)
-            except (OSError, WebSocketException, ValueError):
-                pass
+            except (OSError, WebSocketException, ValueError) as exc:
+                failure = connection_error(exc)
             finally:
                 with self.lock:
                     was_connected = self.channels[channel] == 'Connected'
                     self.channels[channel] = 'Disconnected'
+                    if failure and current == self.endpoint and not self.done.is_set():
+                        self.errors[channel] = failure
                     if channel in MEDIA:
                         self.frames[channel].clear()
                     else:
                         self.cache.clear(channel)
                 if self.recorder and was_connected:
                     record_event(self.recorder, 'scrub_disconnect', {'channel': channel})
+            if failure and not self.done.is_set() and time.monotonic() >= next_warning:
+                logging.getLogger(__name__).warning('Scrub Nurse %s at %s:%s: %s. Retrying.',
+                                                    channel, host, self.port, failure)
+                next_warning = time.monotonic() + 60
             self.done.wait(1)
 
     def receive(self, channel, message):
@@ -132,6 +156,8 @@ class Receiver:
         with self.lock:
             now = time.monotonic()
             return dict(channels=self.channels.copy(), telemetry=self.cache.snapshot(),
+                        endpoint=dict(host=self.endpoint, port=self.port) if self.endpoint else None,
+                        errors=self.errors.copy(),
                         frames={name: dict(q[-1][1], age_s=round(now - q[-1][0], 3))
                                 for name, q in self.frames.items() if q and now - q[-1][0] < 1})
 

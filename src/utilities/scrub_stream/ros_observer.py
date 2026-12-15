@@ -26,6 +26,12 @@ def ordered(names, values):
     return [at(index.get(name, len(values))) for name in JOINTS]
 
 
+def calibration_body(msg, aligned):
+    # ROS CameraInfo.k can contain NumPy scalars. The wire schema uses Python numbers.
+    return dict(intrinsics=[float(v) for v in msg.k], distortion=[float(v) for v in msg.d],
+                width=int(msg.width), height=int(msg.height), aligned=aligned, depthScaleM=.001)
+
+
 def observe(node, pub):
     import message_filters
     from control_msgs.msg import JointTrajectoryControllerState
@@ -144,11 +150,10 @@ def observe(node, pub):
 
     info = prefix + '/color/camera_info'
     def calibration(msg):
-        identity = (list(msg.k), list(msg.d), msg.width, msg.height, msg.header.frame_id)
+        body = calibration_body(msg, aligned)
+        identity = (body, msg.header.frame_id)
         if latest.get('info') != identity:
-            pub.sample('camera.calibration', dict(intrinsics=list(msg.k), distortion=list(msg.d),
-                       width=msg.width, height=msg.height, aligned=aligned, depthScaleM=.001),
-                       stamp_ns(msg), info, msg.header.frame_id)
+            pub.sample('camera.calibration', body, stamp_ns(msg), info, msg.header.frame_id)
             latest['info'] = identity
 
     subscribe(CameraInfo, info, calibration)

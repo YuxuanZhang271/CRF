@@ -22,6 +22,25 @@ function panel() {
   return {render: context.renderScrub, elements};
 }
 
+test('stream diagnostics display the endpoint and clear failures after reconnection', async () => {
+  const js = fs.readFileSync(path.join(__dirname, '../src/utilities/ui/dashboard.js'), 'utf8');
+  const elements = {};
+  const document = {getElementById: id => elements[id] ??= {open: true, removeAttribute() {}}};
+  const snapshot = {channels: {rgb: 'Disconnected'}, endpoint: {host: '127.0.0.1', port: 8765},
+    errors: {rgb: 'Connection timed out'}};
+  const context = vm.createContext({document, sessionStopped: true, AbortSignal, renderScrubTelemetry() {},
+    fetch: async () => ({ok: true, json: async () => snapshot})});
+  vm.runInContext(js.slice(js.indexOf('let streamSamples'), js.indexOf('function renderScrubTelemetry')), context);
+  await context.pollStreams();
+  assert.match(elements['sn-stream-metrics'].textContent, /127\.0\.0\.1 · TCP 8765/);
+  assert.equal(elements['sn-rgb-status'].textContent, 'Connection timed out');
+  snapshot.errors = {};
+  snapshot.channels.rgb = 'Connected';
+  await context.pollStreams();
+  assert.doesNotMatch(elements['sn-stream-metrics'].textContent, /timed out/);
+  assert.equal(elements['sn-rgb-status'].textContent, 'Waiting for frames');
+});
+
 test('a pending STOP locks new commands without reactivating a finished action', () => {
   const {render, elements} = panel();
   const task = {index: 17, state: 'SUCCEEDED', target: 'clip'};

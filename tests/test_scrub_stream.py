@@ -42,6 +42,45 @@ class StreamTests(unittest.TestCase):
                 stream_address(dict(streaming={**cfg, **override}), 'profile')
         self.assertEqual(ordered(JOINTS[::-1], [1., 2., float('nan'), 4., 5.]), [None, 5., 4., None, 2., 1.])
 
+    def test_camera_info_with_ros_numpy_scalars(self):
+        from utilities.scrub_stream.ros_observer import calibration_body
+        msg = SimpleNamespace(k=np.eye(3, dtype=np.float64).flatten(), d=np.zeros(5, np.float32),
+                              width=1280, height=720)
+        pub = Publisher()
+        body = calibration_body(msg, False)
+        pub.sample('camera.calibration', body, time.time_ns(), '/camera/camera1/color/camera_info')
+        receiver = Receiver(None, None)
+        self.assertTrue(receiver.receive('system', pub.latest['camera.calibration'][1]))
+        self.assertEqual(receiver.snapshot()['telemetry']['camera.calibration']['body'], body)
+        msg.k[0] = np.nan
+        with self.assertRaises(ValueError):
+            pub.sample('camera.calibration', calibration_body(msg, False), time.time_ns(), '/camera_info')
+
+    @patch.dict(os.environ, {'SN_STREAM_TOKEN': 'private-test-token'})
+    def test_handshake_failure_visible_until_reconnect(self):
+        pub = Publisher()
+        with pub.serve('127.0.0.1', 0, token='different-token') as server:
+            port = server.socket.getsockname()[1]
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            with self.assertLogs('utilities.scrub_stream.receiver', level='WARNING') as logs:
+                client = Receiver('127.0.0.1', port, images=False).start()
+                try:
+                    self.wait_for(lambda: len(client.snapshot()['errors']) == 3)
+                    snapshot = client.snapshot()
+                    self.assertEqual(snapshot['endpoint'], dict(host='127.0.0.1', port=port))
+                    self.assertIn('HTTP 401', snapshot['errors']['robot'])
+                    self.assertNotIn('private-test-token', json.dumps(snapshot))
+                    client.key = 'different-token'
+                    self.wait_for(lambda: set(client.snapshot()['channels'].values()) == {'Connected'})
+                    self.assertFalse(client.snapshot()['errors'])
+                finally:
+                    pub.done.set()
+                    client.close()
+                    server.shutdown()
+                    worker.join(2)
+            self.assertNotIn('private-test-token', str(logs.output))
+
     def test_http_preview_is_bound_to_the_requested_frame(self):
         from http.server import ThreadingHTTPServer
         from http.client import HTTPConnection
