@@ -49,7 +49,9 @@ export SN_MODEL_PATH="$HOME/CRF/models/scrub-nurse/yolo26-obbpose-cadaver.pt"
 export SN_MQTT_USERNAME=scrub-nurse
 export SN_MQTT_PASSWORD="$(cat ~/CRF/config/scrub-nurse.mqtt.secret)"
 
-ros2 launch sn_bringup full_system.launch.py     robot_ip:=169.254.81.250     mqtt_host:=192.168.31.59     mqtt_port:=1883     start_mic:=false     operation_mode:=test     2>&1 | tee ~/CRF/launch_test.log
+ros2 launch sn_bringup full_system.launch.py \
+    robot_ip:=169.254.81.250 mqtt_host:=192.168.31.59 mqtt_port:=1883 \
+    start_mic:=false operation_mode:=test
 ```
 
 ## Recording
