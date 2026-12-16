@@ -1,0 +1,26 @@
+<********* Send joint position command *********>
+ros2 action send_goal -f /Move sn_data/action/Move "{action: 'MoveJ', movej: {joint1: -90.00, joint2: -60.00, joint3: 60.00, joint4: -90.00, joint5: -90.00, joint6: 0.00}, speed: 0.1}"
+
+voice command by bash:
+
+ros2 topic pub --once \
+  /arm_command \
+  wheeltec_mic_msg/msg/VoiceOriginWords \
+  "{
+    voice_origin_angle: 10,
+    voice_words: 'executing_delivery'
+  }"
+
+grasp detection command:
+    ros2 service call detect_grasp_target std_srvs/srv/Trigger "{}"
+
+gripper command
+    by service
+    ros2 service call /gripper/grasp&release&reset std_srvs/srv/Trigger "{}"
+    
+bug reset:
+	pkill -9 -f "ros2cli.daemon"
+	pkill -9 -f "_ros2_daemon"
+
+	rm -rf ~/.ros/ros2cli
+	rm -f /tmp/ros2cli-*

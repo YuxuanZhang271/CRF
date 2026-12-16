@@ -1,0 +1,55 @@
+#HOT 热词后可以加[weight:4.0]来增加激励权重。使用英文的逗号冒号，数字范围[0-4.0]（大概率生效），此行不可删除！
+纱布,weight:4.0
+医用纱布,weight:4.0
+纱布块,weight:4.0
+gauze,weight:4.0
+gauze pad,weight:4.0
+棉签,weight:4.0
+医用棉签,weight:4.0
+cotton swab,weight:4.0
+cotton bud,weight:4.0
+Q-tip,weight:4.0
+手术刀,weight:4.0
+手术刀柄,weight:4.0
+刀柄,weight:3.8
+scalpel,weight:4.0
+scalpel handle,weight:4.0
+surgical knife,weight:4.0
+手术镊,weight:4.0
+组织镊,weight:4.0
+镊子,weight:3.8
+tissue forceps,weight:4.0
+thumb forceps,weight:4.0
+tweezers,weight:4.0
+直止血钳,weight:4.0
+直钳,weight:4.0
+straight hemostat,weight:4.0
+straight haemostat,weight:4.0
+straight artery forceps,weight:4.0
+弯止血钳,weight:4.0
+弯钳,weight:4.0
+curved hemostat,weight:4.0
+curved haemostat,weight:4.0
+curved artery forceps,weight:4.0
+持针器,weight:4.0
+持针钳,weight:4.0
+needle holder,weight:4.0
+needle driver,weight:4.0
+手术剪,weight:4.0
+手术剪刀,weight:4.0
+剪刀,weight:3.8
+surgical scissors,weight:4.0
+surgical shears,weight:4.0
+scissors,weight:4.0
+海绵钳,weight:4.0
+持物钳,weight:3.8
+sponge forceps,weight:4.0
+sponge-holding forceps,weight:4.0
+ring forceps,weight:4.0
+腹腔镜抓钳,weight:4.0
+腔镜抓钳,weight:4.0
+腹腔镜钳,weight:4.0
+laparoscopic grasper,weight:4.0
+laparoscopic grasping forceps,weight:4.0
+endoscopic grasper,weight:4.0
+lap grasper,weight:4.0

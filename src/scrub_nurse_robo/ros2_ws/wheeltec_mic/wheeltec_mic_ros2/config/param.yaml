@@ -1,0 +1,5 @@
+call_recognition:
+    ros__parameters:
+        confidence_threshold : 20   #离线命令词识别置信度
+        time_per_order : 10         #最大识别录音持续时长(0~10s)
+
