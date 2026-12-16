@@ -1,6 +1,7 @@
 """课程 PBVS 的连续位置执行：运动中重定向，控制器负责五次衔接。"""
 
 import math
+from contextlib import nullcontext
 import time
 
 import numpy as np
@@ -9,12 +10,12 @@ from action_msgs.msg import GoalStatus
 from action_msgs.srv import CancelGoal  # 区分取消已接受和目标已经终止，不能丢弃取消响应
 from control_msgs.action import FollowJointTrajectory
 from control_msgs.msg import JointTrajectoryControllerState
-from geometry_msgs.msg import PoseStamped
-from moveit_msgs.srv import GetPositionIK
+from geometry_msgs.msg import Pose, PoseStamped
+from moveit_msgs.srv import GetCartesianPath, GetPositionFK, GetPositionIK
 from rclpy.action import ActionClient
 from rclpy.clock import Clock, ClockType
 from rclpy.qos import DurabilityPolicy, QoSProfile
-from rcl_interfaces.msg import ParameterType
+from rcl_interfaces.msg import ParameterType, SetParametersResult
 from rcl_interfaces.srv import GetParameters
 from scipy.spatial.transform import Rotation
 from sensor_msgs.msg import JointState
@@ -24,7 +25,8 @@ from tf2_ros import Buffer, TransformException, TransformListener
 from trajectory_msgs.msg import JointTrajectoryPoint
 
 from sn_control.course_pbvs import PBVSController, vertical_down_rotation  # 课程 PBVS 与项目可选垂直朝向目标
-from sn_control.continuous_trajectory import plan_quintic
+from sn_control.continuous_trajectory import plan_braking, plan_quintic
+from sn_control.grasp_trajectory import plan_grasp_trajectory
 
 
 JOINTS = ('shoulder_pan_joint', 'shoulder_lift_joint', 'elbow_joint',
@@ -48,10 +50,16 @@ class CourseHandTracker:
             'release_min_samples': 3, 'stopped_velocity_rad_s': .02,
             'cancel_timeout_sec': 3., 'release_service_timeout_sec': 10.,
             'replan_rate_hz': 20., 'trajectory_min_duration_sec': .4,
+            'brake_min_duration_sec': .3,
+            'final_position_tolerance_m': .005, 'final_max_distance_m': .15,
+            'final_speed_m_s': .06, 'final_timeout_sec': 5.,
             'feedback_timeout_sec': .25, 'response_timeout_sec': .5,
             'execution_margin_sec': 3., 'ik_max_joint_step_rad': .5,
             'stop_settle_sec': .2,  # 最新目标已终止后，连续确认真实与参考停稳，再回收已被接替的旧句柄
             'use_start_pose': False,  # 兼容旧启动方式；工程 YAML 默认开启无手时的起始位姿移动
+            'first_hand_wait_sec': .2, 'start_pose_speed_scale': .65, 'tracking_ramp_sec': .8,
+            'resume_ramp_sec': .3, 'slowdown_frames': 2, 'slowdown_timeout_sec': .2,
+            'resume_samples': 2, 'hand_filter_tau_sec': .1, 'hand_filter_scale_m': .03,
             'start_pose_deg': [-180., -95., 96., -95., -90., 0.],  # 六轴顺序与 JOINTS 一致，单位度
             'start_pose_tolerance_rad': .02,  # 没有手时判断预设关节位置到位的误差
         }
@@ -59,14 +67,25 @@ class CourseHandTracker:
         for name, value in defaults.items():
             node.declare_parameter('delivery_' + name, value)  # 课程参数、连续位置执行参数及既有任务参数
             self.cfg[name] = node.get_parameter('delivery_' + name).value
-        if any(not math.isfinite(v) or v <= 0 for v in self.cfg.values() if type(v) in (int, float)):
+        # Older profiles with a different camera/tool geometry keep their own offset.
+        node.declare_parameter('delivery_final_offset', self.cfg['offset'])
+        self.cfg['final_offset'] = node.get_parameter('delivery_final_offset').value
+        if any(not math.isfinite(v) or v <= 0 for k, v in self.cfg.items()
+               if type(v) in (int, float) and k != 'first_hand_wait_sec'):
             raise ValueError('Delivery numeric parameters must be finite and positive')
-        for name in ('offset', 'workspace_half_extent_m'):
+        if not 0 <= self.cfg['first_hand_wait_sec'] < self.cfg['start_hand_wait_sec']:
+            raise ValueError('delivery_first_hand_wait_sec must be nonnegative and shorter than start_hand_wait_sec')
+        if self.cfg['start_pose_speed_scale'] > 1.:
+            raise ValueError('delivery_start_pose_speed_scale must be in (0, 1]')
+        for name in ('offset', 'final_offset', 'workspace_half_extent_m'):
             if np.asarray(self.cfg[name]).shape != (3,) or not np.isfinite(self.cfg[name]).all():
                 raise ValueError('Delivery vectors must contain three finite values')
         if any(v <= 0 for v in self.cfg['workspace_half_extent_m']):
             raise ValueError('Workspace half extents must be positive')
-        for name in ('hand_missing_frames', 'release_min_samples'):
+        if not self.valid_final_offset(self.cfg['final_offset']):
+            raise ValueError('Invalid final TCP height or displacement from tracking offset')
+        node.add_on_set_parameters_callback(self.validate_parameters)
+        for name in ('hand_missing_frames', 'release_min_samples', 'slowdown_frames', 'resume_samples'):
             if type(self.cfg[name]) is not int or self.cfg[name] < 1:
                 raise ValueError(name + ' must be a positive integer')
         for name in ('keep_vertical_down', 'use_start_pose'):  # 避免字符串 false 被当作真值
@@ -78,7 +97,9 @@ class CourseHandTracker:
         self.start_joints = np.deg2rad(start_pose)  # 发给控制器的关节位置统一使用弧度
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, node)
+        self.fk_client = node.create_client(GetPositionFK, '/compute_fk')
         self.ik_client = node.create_client(GetPositionIK, '/compute_ik')
+        self.cartesian_client = node.create_client(GetCartesianPath, '/compute_cartesian_path')
         self.motion = ActionClient(node, FollowJointTrajectory,
                                    '/scaled_joint_trajectory_controller/follow_joint_trajectory')
         self.release_client = node.create_client(Trigger, '/gripper/release')
@@ -113,6 +134,11 @@ class CourseHandTracker:
         self.terminal_proof = self.settled_since = None  # 旧句柄回收必须有更新目标的真实终态证据
         self.prepared = self.start_pose_sent = False  # 一轮递送最多尝试一次预设起始位置
         self.hand_wait_started = None  # 起始位姿到位后才开始计算该阶段等手的时间
+        self.handover_pending = self.handover_braking = False
+        self.reset_tracking()
+        self.brake_started = None
+        self.search_future = None
+        self.final_future = None
         self.timer = node.create_timer(1. / self.cfg['control_rate_hz'], self.tick,
                                        clock=Clock(clock_type=ClockType.STEADY_TIME))  # I/O 停止期限不依赖 ROS 时间继续前进
         self.set_state('IDLE')
@@ -120,6 +146,19 @@ class CourseHandTracker:
     @property
     def active(self):
         return self.state != 'IDLE'
+
+    def valid_final_offset(self, value):
+        offset = np.asarray(value, dtype=float)
+        return (offset.shape == (3,) and np.isfinite(offset).all()
+                and offset[2] > self.cfg['final_position_tolerance_m']
+                and np.linalg.norm(offset-self.cfg['offset']) <= self.cfg['final_max_distance_m'])
+
+    def validate_parameters(self, parameters):
+        for param in parameters:
+            if param.name == 'delivery_final_offset' and (
+                    param.type_.value != ParameterType.PARAMETER_DOUBLE_ARRAY or not self.valid_final_offset(param.value)):
+                return SetParametersResult(successful=False, reason='Expected [x,y,z] in metres within final bounds')
+        return SetParametersResult(successful=True)
 
     def set_state(self, state):
         self.state = state
@@ -217,6 +256,9 @@ class CourseHandTracker:
                 return  # 重发旧关节状态不能刷新实际停止依据
             self.joints, self.joint_velocities = q, dq
             self.joint_stamp, self.joint_received = stamp, time.monotonic()
+            if (getattr(self.node, 'ingress', None) and self.node.stopping()
+                    and max(abs(v) for v in dq) > self.cfg['stopped_velocity_rad_s']):
+                self.node.ingress.observe_motion()
         except (ValueError, IndexError):
             return  # 缺失实际位置或速度时不把未知状态当作已停稳
 
@@ -224,7 +266,30 @@ class CourseHandTracker:
         self.stable_anchor = self.stable_since = None
         self.stable_samples = 0
 
+    def reset_tracking(self):
+        self.filtered_hand = None
+        self.valid_samples = 0
+        self.slowdown_since = None
+        self.brake_planned = False
+        self.ramp_duration = self.cfg['tracking_ramp_sec']
+        self.tracking_elapsed = None
+
+    def update_hand_filter(self, point, stamp):
+        """只平滑跟随目标。按采集间隔调节增益，大幅移动时快速接近实测值。"""
+        dt = (stamp-self.hand_stamp)/1e9 if self.hand_stamp is not None else math.inf
+        if self.filtered_hand is None or dt > self.cfg['slowdown_timeout_sec']:
+            self.filtered_hand = point.copy()
+            self.valid_samples = 1
+            return
+        delta = point-self.filtered_hand
+        ratio = np.linalg.norm(delta)/self.cfg['hand_filter_scale_m']
+        alpha = -math.expm1(-dt*(1. + ratio*ratio)/self.cfg['hand_filter_tau_sec'])
+        self.filtered_hand += alpha*delta
+        self.valid_samples += 1
+
     def hand_callback(self, msg):
+        if self.state in ('BRAKING', 'FINAL_APPROACH'):
+            return
         stamp = self.stamp_ns(msg.header.stamp)
         point = np.array([msg.pose.position.x, msg.pose.position.y, msg.pose.position.z])
         if msg.header.frame_id != self.cfg['frame'] or not np.isfinite(point).all() or not self.source_fresh(stamp):
@@ -234,8 +299,12 @@ class CourseHandTracker:
         if ((self.hand_stamp is not None and stamp <= self.hand_stamp)
                 or (self.loss_stamp is not None and stamp <= self.loss_stamp)):
             return  # 停止前采集的迟到图像不能恢复旧会话
+        if ((self.state == 'PAUSED' or self.slowdown_since is not None)
+                and not self.source_fresh(stamp, self.cfg['slowdown_timeout_sec'])):
+            return  # 迟到的手部测量不计入连续恢复帧
         now = time.monotonic()
         gap = self.hand_stamp is not None and (stamp-self.hand_stamp)/1e9 > self.cfg['pose_timeout_sec']
+        self.update_hand_filter(point, stamp)
         self.hand, self.hand_stamp, self.hand_received = point, stamp, now
         if self.active:
             if gap or self.stable_anchor is None or np.linalg.norm(point-self.stable_anchor) > self.cfg['hand_stable_radius_m']:
@@ -249,9 +318,14 @@ class CourseHandTracker:
             return
         if self.state in ('TRACKING', 'PAUSED'):
             self.missing_frames += 1
+            self.ik_future = None  # 丢弃漏检前在途的逆解，不能继续向旧手心追加目标
+            self.valid_samples = 0
+            self.loss_stamp = self.node.get_clock().now().nanoseconds
             self.reset_stability()  # 漏检容错期间不能累计稳定接手时间
             if self.missing_frames >= self.cfg['hand_missing_frames']:
                 self.pause('Consecutive invalid hand detections')
+            elif self.state == 'TRACKING' and self.missing_frames >= self.cfg['slowdown_frames']:
+                self.begin_slowdown(time.monotonic())
         elif self.state == 'MOVING_TO_START' or (self.state == 'WAITING_HAND' and self.cfg['use_start_pose']):
             self.missing_frames += 1  # 初始移动本来就允许没有手，仅用于禁止用旧手部缓存切换
             self.reset_stability()  # 没看到手时不累计接手稳定时间，不取消预设移动
@@ -260,17 +334,24 @@ class CourseHandTracker:
         transform = self.tf_buffer.lookup_transform(self.cfg['frame'], self.cfg['tcp_frame'], rclpy.time.Time())
         if not self.source_fresh(self.stamp_ns(transform.header.stamp)):
             raise ValueError('TCP transform is stale')
+        self.tcp_stamp = self.stamp_ns(transform.header.stamp)
         t, q = transform.transform.translation, transform.transform.rotation
         pose = np.eye(4)
         pose[:3, :3] = Rotation.from_quat([q.x, q.y, q.z, q.w]).as_matrix()
         pose[:3, 3] = [t.x, t.y, t.z]
         return pose  # 使用实机标定模型的 TF，不照搬课程的 MuJoCo 连杆尺寸
 
-    def request_start(self, msg=None, *, release_tool=True):
+    def request_start(self, msg=None, *, release_tool=True, world_rotation=None):
         now = time.monotonic()
         if (self.active or not self.motion.server_is_ready() or not self.ik_client.service_is_ready()
                 or (not self.cfg['use_start_pose'] and not self.actual_stopped(now))):  # 新准备阶段可先受理请求，再限时等待真实停稳
             return False
+        if world_rotation is not None and self.cfg['frame'] != 'world':
+            self.node.get_logger().error('Held tool orientation requires delivery_frame=world')
+            return False
+        self.held_orientation = world_rotation.as_matrix() if world_rotation is not None else None
+        # Read once per task. Runtime tuning must not redirect a handover already in progress.
+        self.cfg['final_offset'] = list(self.node.get_parameter('delivery_final_offset').value)
         self.generation += 1
         self.release_tool = release_tool
         self.stop_outcome = self.cancel_since = self.loss_since = self.loss_stamp = None
@@ -282,6 +363,8 @@ class CourseHandTracker:
         self.terminal_proof = self.settled_since = None  # 不把上一轮的停稳证据用于本轮
         self.prepared = self.start_pose_sent = False  # 第二轮要根据新的手部测量重新选择启动路径
         self.hand_wait_started = None
+        self.handover_pending = self.handover_braking = False
+        self.reset_tracking()
         self.hand = self.hand_stamp = self.hand_received = None  # 空触发须等新观测，不复用空闲时可能已丢手的缓存
         self.reset_stability()
         self.started = now
@@ -297,26 +380,160 @@ class CourseHandTracker:
         except (TransformException, ValueError):
             return False  # 等待可用 TF，不伪造 TCP 位姿
         center, extent = initial_pose[:3, 3], np.asarray(self.cfg['workspace_half_extent_m'])
-        self.downward_orientation = vertical_down_rotation(initial_pose[:3, :3]) if self.cfg['keep_vertical_down'] else None
+        # Held tools retain the full startup TCP basis, including its calibrated tilt.
+        self.downward_orientation = self.held_orientation
+        if self.downward_orientation is None and self.cfg['keep_vertical_down']:
+            self.downward_orientation = vertical_down_rotation(initial_pose[:3, :3])
         self.controller = PBVSController(kp=self.cfg['pbvs_kp'], max_translation_step=self.cfg['max_translation_step_m'],
             max_rotation_step=self.cfg['max_rotation_step_rad'], position_error_threshold=self.cfg['position_tolerance_m'],
             rotation_error_threshold=self.cfg['rotation_tolerance_rad'], workspace_min=center-extent if self.cfg['workspace_enabled'] else None,
             workspace_max=center+extent if self.cfg['workspace_enabled'] else None)  # 与原 tracking 完全相同的 PBVS 参数和工作区计算
-        self.set_state('TRACKING')  # 不取消当前预设轨迹，新 IK 结果将直接接替它
+        self.cancel_search_plan()
+        self.handover_pending = self.state == 'MOVING_TO_START' and self.start_pose_sent
+        self.set_state('TRACKING')
         return True
 
     def pause(self, reason):
         if self.state not in ('TRACKING', 'PAUSED'):
             return
+        self.hand = None
+        self.filtered_hand = None
+        self.valid_samples = 0
+        self.reset_stability()
         if self.state != 'PAUSED':
-            self.loss_since, self.loss_stamp = time.monotonic(), self.node.get_clock().now().nanoseconds
-            self.generation += 1
-            self.ik_future = None  # 旧 IK 回调仍会执行，但代际不符时不能发送运动
+            now = time.monotonic()
+            self.ik_future = None
+            self.tracking_elapsed = None
+            self.brake_planned = self.handover_braking or self.brake_planned
+            self.slowdown_since = None
+            self.handover_pending = self.handover_braking = False
             self.node.get_logger().warning('Delivery paused: ' + reason)
-            self.set_state('PAUSED')
+            # Keep ownership of a pending acceptance. A late IK result is
+            # discarded by identity, but a pending action must still be tracked.
+            if self.send_future is not None or not self.stationary(now):
+                self.brake_started = now
+                self.set_state('BRAKING')
+                return
+            self.wait_after_loss(now)
+        self.cancel_motion()
+
+    def stationary(self, now):
+        return (self.actual_stopped(now) and self.fresh_reference(now)
+                and np.max(np.abs(self.reference[1])) <= 1e-4
+                and np.max(np.abs(self.reference[2])) <= 1e-3)
+
+    def wait_after_loss(self, now):
+        self.generation += 1
+        self.loss_since = now
+        self.loss_stamp = self.node.get_clock().now().nanoseconds
         self.hand = None
         self.reset_stability()
-        self.cancel_motion()
+        self.set_state('PAUSED')
+
+    def begin_slowdown(self, now):
+        if self.slowdown_since is not None:
+            return
+        self.slowdown_since = now
+        self.loss_stamp = self.node.get_clock().now().nanoseconds
+        self.valid_samples = 0
+        self.filtered_hand = None
+        self.reset_stability()
+        self.ik_future = None
+        self.brake_planned = self.handover_braking
+
+    def recent_hand(self, now):
+        return (self.fresh_hand(now) and self.source_fresh(self.hand_stamp, self.cfg['slowdown_timeout_sec'])
+                and now-self.hand_received <= self.cfg['slowdown_timeout_sec'])
+
+    def resume_ready(self, now):
+        return (self.missing_frames == 0 and self.valid_samples >= self.cfg['resume_samples']
+                and self.recent_hand(now))
+
+    def resume_tracking(self):
+        self.loss_since = self.loss_stamp = self.cancel_since = self.slowdown_since = None
+        self.ramp_duration = self.cfg['resume_ramp_sec']
+        self.tracking_elapsed = None
+        self.brake_planned = False
+        if self.state == 'PAUSED':
+            self.set_state('TRACKING')
+
+    def follow_ready(self, now):
+        if not self.recent_hand(now):
+            self.begin_slowdown(now)  # 包括检测节点断流、无可用世界坐标定位
+        if self.slowdown_since is None:
+            return self.missing_frames == 0 and self.valid_samples > 0
+        if now-self.slowdown_since >= self.cfg['pose_timeout_sec']:
+            self.pause('Hand observations did not recover')
+        elif self.resume_ready(now) and self.send_future is None and not self.unconfirmed_io and self.scaling > 0:
+            self.resume_tracking()
+            return True
+        elif self.send_future is None and not self.unconfirmed_io and self.scaling > 0:
+            self.brake_once()
+        return False
+
+    def advance_braking(self, now):
+        # Give a slowed controller the full virtual stop duration. The ordinary
+        # goal watchdog still checks acceptance and execution failures.
+        if self.scaling == 0 and self.actual_stopped(now):
+            self.wait_after_loss(now)
+            self.cancel_motion()
+            return
+        if self.send_future is not None or self.unconfirmed_io:
+            return
+        if not self.goals:
+            proof = self.terminal_proof
+            if self.stationary(now) and (not proof or min(self.reference_stamp, self.joint_stamp) > proof[2]):
+                self.wait_after_loss(now)
+            elif now - max(self.brake_started, proof[1] if proof else 0.) > self.cfg['cancel_timeout_sec']:
+                self.stop('FAILED', 'Delivery deceleration timeout')
+            return
+        self.brake_once()
+
+    def brake_once(self):
+        record = self.goals.get(self.goal_sequence)
+        if self.brake_planned or record is None or self.scaling == 0:
+            return
+        self.brake_planned = True
+        if self.handover_pending:
+            self.handover_braking = True
+        try:
+            self.shorten_motion(record, self.cfg['brake_min_duration_sec'])
+        except ValueError as error:
+            self.stop('FAILED', 'Invalid braking reference: ' + str(error))
+
+    def shorten_motion(self, record, minimum):
+        """可行时缩短当前轨迹，保持运动方向。已接近终点时沿用原轨迹减速。"""
+        curve = plan_braking(*self.predicted_reference(), record['target'],
+                             record['duration'] - record['progress'],
+                             .8*self.cfg['joint_velocity_rad_s'],
+                             .8*self.cfg['joint_acceleration_rad_s2'],
+                             minimum)
+        if curve is not None:
+            self.send_curve(curve)
+
+    def handover_ready(self, now):
+        """找手段较快时先减速，进入低速区后允许第一条 IK 在减速结束前接替。"""
+        if not self.handover_pending:
+            return True
+        if self.send_future is not None or self.scaling == 0:
+            return False
+        record = self.goals.get(self.goal_sequence)
+        _, velocity, acceleration = self.predicted_reference()
+        # 同时检查实测速度和控制器的名义速度，避免低倍率时误判。
+        speed = max(np.max(np.abs(velocity)), np.max(np.abs(self.joint_velocities)))
+        if (speed <= .15 * .8 * self.cfg['joint_velocity_rad_s']
+                and np.max(np.abs(acceleration)) <= .25 * .8 * self.cfg['joint_acceleration_rad_s2']):
+            return True
+        if record is not None and not self.handover_braking:
+            self.handover_braking = True
+            try:
+                self.shorten_motion(record, max(self.cfg['brake_min_duration_sec'],
+                                                self.cfg['trajectory_min_duration_sec']))
+            except ValueError as error:
+                self.stop('FAILED', 'Invalid handover reference: ' + str(error))
+        elif record is None and self.terminal_proof and now-self.terminal_proof[1] > self.cfg['execution_margin_sec']:
+            self.stop('FAILED', 'Start pose handover did not settle')
+        return False
 
     def cancel_motion(self):
         if self.goals and self.cancel_since is None:
@@ -407,6 +624,10 @@ class CourseHandTracker:
         if not self.active:
             return
         if self.stop_outcome is None:
+            self.cancel_search_plan()
+            if self.final_future is not None:
+                self.final_future.cancel()
+                self.final_future = None
             self.stop_outcome = (outcome, message)
             self.node.get_logger().info('Delivery stopping: ' + message)  # 在进入 FAULT 前也能看到原始停止原因
             if self.cancel_since is None:
@@ -425,6 +646,8 @@ class CourseHandTracker:
         self.on_finished()
 
     def tick(self):
+        if getattr(self.node, "stopping", lambda: False)():
+            self.stop("CANCELED", "Stop requested")
         if not self.active:
             return
         now = time.monotonic()
@@ -454,14 +677,16 @@ class CourseHandTracker:
             if now-wait_origin > self.cfg['start_hand_wait_sec']:
                 self.stop('FAILED', 'Timed out waiting for hand, joint/reference/scaling feedback, controller configuration or TF')
                 return
-            has_hand = self.fresh_hand(now) and self.missing_frames < self.cfg['hand_missing_frames']  # 不使用已被连续无效检测否定的旧位置
+            has_hand = self.recent_hand(now) and self.missing_frames == 0
             if (not self.configuration_ready or not self.fresh_joints(now)
                     or not self.fresh_reference(now) or not self.fresh_scaling(now)):
                 return
             if not has_hand and not self.cfg['use_start_pose']:
                 return
+            if not has_hand and not self.start_pose_sent and now-self.started < self.cfg['first_hand_wait_sec']:
+                return  # 给本次递送的新手部测量留出时间，避免刚起步就反向
             if not self.prepared:
-                if not self.actual_stopped(now) or np.max(np.abs(self.reference[1])) > self.cfg['stopped_velocity_rad_s']:
+                if not self.stationary(now):
                     return  # 只有接管前需要实际和参考停稳，初始移动到 tracking 的交接不再停一次
                 if np.max(np.abs(self.reference[0]-self.joints)) > .05:
                     self.stop('FAILED', 'Controller reference differs from actual joints at startup')
@@ -479,11 +704,10 @@ class CourseHandTracker:
             pending = bool(self.goals or self.send_future is not None or self.release_future is not None or self.unconfirmed_io)  # 使用本轮取消处理后的状态
             if now-self.loss_since >= self.cfg['hand_lost_timeout_sec']:
                 self.stop('FAILED', 'Hand or controller feedback recovery timeout')
-            elif (self.fresh_hand(now) and not pending and self.actual_stopped(now)
+            elif (self.resume_ready(now) and not pending and self.actual_stopped(now)
                   and self.fresh_reference(now) and self.fresh_scaling(now)
                   and np.max(np.abs(self.reference[1])) <= self.cfg['stopped_velocity_rad_s']):
-                self.loss_since = self.loss_stamp = self.cancel_since = None
-                self.set_state('TRACKING')
+                self.resume_tracking()
             return
         if self.state == 'TRACKING' and not self.fresh_hand(now):
             self.pause('Hand pose expired')
@@ -505,10 +729,26 @@ class CourseHandTracker:
                     reason = 'Superseded trajectory result timeout' if record['superseded'] else 'Joint trajectory execution timeout'
                     self.stop('FAILED', reason)
                     return
+        if self.state == 'BRAKING':
+            self.advance_braking(now)
+            return
+        if self.state == 'FINAL_APPROACH':
+            try:
+                self.advance_final(now)
+            except Exception as error:
+                self.stop('FAILED', 'Final approach failed: ' + str(error))
+            return
         if self.state == 'MOVING_TO_START':
-            if not (self.fresh_hand(now) and self.missing_frames < self.cfg['hand_missing_frames'] and self.begin_tracking()):
+            if not (self.recent_hand(now) and self.missing_frames == 0 and self.begin_tracking()):
                 self.advance_start_pose(now)  # 同一反馈与执行超时检查，同一轨迹发送接口
                 return
+        if not self.follow_ready(now):
+            return
+        if not self.handover_ready(now):
+            self.ik_future = None  # 加速过程中发出的旧逆解不能在减速结束后接替
+            return
+        if self.tracking_elapsed is not None:
+            self.tracking_elapsed += elapsed*self.scaling
         if self.ik_future is not None:
             if now-self.ik_started > self.cfg['response_timeout_sec']:
                 self.stop('FAILED', 'IK response timeout')
@@ -520,7 +760,7 @@ class CourseHandTracker:
         try:
             current = self.current_pose()
             target = current.copy()
-            target[:3, 3] = self.hand + self.cfg['offset']  # 目标位置仍是公共参考系中的手掌位置加偏移
+            target[:3, 3] = self.filtered_hand + self.cfg['offset']
             if self.downward_orientation is not None:  # 关闭时沿用每次实测姿态，不锁定任何 wrist 关节
                 target[:3, :3] = self.downward_orientation  # 开启时通过原 PBVS 转角限步逐步调整至垂直朝下
             status, next_pose = self.controller.step(current, target)
@@ -530,12 +770,180 @@ class CourseHandTracker:
                 stable = (self.missing_frames == 0 and self.stable_since is not None
                           and now-self.stable_since >= self.cfg['hand_stable_hold_sec']
                           and self.stable_samples >= self.cfg['release_min_samples'])
-                if stable and not self.goals and self.actual_stopped(now):
-                    self.begin_release(now)
+                raw_error = np.linalg.norm(self.hand + self.cfg['offset'] - current[:3, 3])
+                if (stable and raw_error < self.cfg['position_tolerance_m']
+                        and not self.goals and self.stationary(now)):
+                    self.begin_final(current, target, now)
             else:
                 self.request_ik(next_pose)
         except (TransformException, ValueError) as error:
             self.stop('FAILED', str(error))
+
+    def begin_final(self, current, target, now):
+        """Freeze one world-frame goal. Subsequent observations cannot redirect this move."""
+        if (not self.source_fresh(self.hand_stamp, self.cfg['feedback_timeout_sec'])
+                or not self.source_fresh(self.tcp_stamp, self.cfg['feedback_timeout_sec'])):
+            return
+        self.final_pose = target.copy()
+        xyz = self.hand + self.cfg['final_offset']
+        self.final_pose[:3, 3] = xyz
+        distance = np.linalg.norm(xyz-current[:3, 3])
+        if (not np.isfinite(distance) or distance > self.cfg['final_max_distance_m']
+                or np.any(xyz < self.controller.workspace_min) or np.any(xyz > self.controller.workspace_max)):
+            raise ValueError('Final handover target outside delivery bounds')
+        if distance <= self.cfg['final_position_tolerance_m']:
+            self.begin_release(now)
+            return
+        if not self.cartesian_client.service_is_ready():
+            raise ValueError('Final Cartesian path service unavailable')
+        self.final_start = self.reference[0].copy()
+        self.final_started = now
+        self.final_distance = distance
+        request = self.cartesian_request(self.final_start, xyz, self.final_pose[:3, :3])
+        self.set_state('FINAL_APPROACH')
+        try:
+            self.final_future = self.cartesian_client.call_async(request)
+        except Exception as error:
+            self.stop('FAILED', 'Final Cartesian path request failed: ' + str(error))
+
+    def cartesian_request(self, start, xyz, rotation):
+        request = GetCartesianPath.Request()
+        request.header.frame_id = self.cfg['frame']
+        request.group_name, request.link_name = 'ur5e_arm', self.cfg['tcp_frame']
+        request.start_state.is_diff = True
+        request.start_state.joint_state.name = list(JOINTS)
+        request.start_state.joint_state.position = start.tolist()
+        request.max_step, request.revolute_jump_threshold = .005, .25
+        request.avoid_collisions = True
+        waypoint = Pose()
+        waypoint.position.x, waypoint.position.y, waypoint.position.z = map(float, xyz)
+        q = Rotation.from_matrix(rotation).as_quat()
+        waypoint.orientation.x, waypoint.orientation.y, waypoint.orientation.z, waypoint.orientation.w = map(float, q)
+        request.waypoints.append(waypoint)
+        return request
+
+    def advance_final(self, now):
+        # Wall-clock bound on using a frozen observation, even under speed scaling.
+        elapsed = now-self.final_started
+        if elapsed > self.cfg['final_timeout_sec']:
+            raise ValueError('Locked handover target expired')
+        if self.final_future is not None:
+            if elapsed > self.cfg['response_timeout_sec']:
+                raise ValueError('Cartesian path response timeout')
+            if not self.final_future.done():
+                return
+            response = self.final_future.result()
+            self.final_future = None
+            if (not self.stationary(now) or self.scaling == 0
+                    or np.max(np.abs(self.reference[0]-self.final_start)) > 1e-4
+                    or np.max(np.abs(self.joints-self.final_start)) > .01):
+                raise ValueError('Start state changed during final planning')
+            self.send_final_path(response)
+            return
+        if self.goals or self.send_future is not None or not self.stationary(now):
+            return
+        proof = self.terminal_proof
+        if (proof is None or proof[0] != self.goal_sequence or self.joint_stamp <= proof[2]
+                or self.reference_stamp <= proof[2] or self.scaling == 0):
+            return
+        current = self.current_pose()
+        orientation = Rotation.from_matrix(current[:3, :3].T @ self.final_pose[:3, :3]).magnitude()
+        if (self.tcp_stamp > proof[2] and self.source_fresh(self.tcp_stamp, self.cfg['feedback_timeout_sec'])
+                and self.endpoint_settled({'target': self.final_joints}, now)
+                and np.linalg.norm(current[:3, 3]-self.final_pose[:3, 3]) <= self.cfg['final_position_tolerance_m']
+                and orientation < self.cfg['rotation_tolerance_rad']):
+            self.begin_release(now)
+
+    def cartesian_positions(self, response, start):
+        if response.error_code.val != 1 or not math.isclose(response.fraction, 1., abs_tol=1e-6):
+            raise ValueError('Incomplete Cartesian path')
+        trajectory = response.solution.joint_trajectory
+        indices = [trajectory.joint_names.index(name) for name in JOINTS]
+        positions = np.array([[point.positions[i] for i in indices] for point in trajectory.points])
+        if (len(positions) < 2 or not np.allclose(positions[0], start, atol=1e-5, rtol=0.)
+                or np.max(np.abs(np.diff(positions, axis=0))) > .25 or not np.isfinite(positions).all()):
+            raise ValueError('Invalid Cartesian path start or joint jump')
+        return positions
+
+    def send_final_path(self, response):
+        positions = self.cartesian_positions(response, self.final_start)
+        if np.max(np.abs(positions-self.final_start)) > self.cfg['ik_max_joint_step_rad']:
+            raise ValueError('Invalid final path start or joint jump')
+        plan = plan_grasp_trajectory(positions, .8*self.cfg['joint_velocity_rad_s'],
+                                     .8*self.cfg['joint_acceleration_rad_s2'], local_retiming=False)
+        # Uniform time stretching preserves the Cartesian samples and C2 continuity.
+        duration = max(plan.duration, self.cfg['trajectory_min_duration_sec'],
+                       self.final_distance/self.cfg['final_speed_m_s'])
+        if time.monotonic()-self.final_started + duration/self.scaling >= self.cfg['final_timeout_sec']:
+            raise ValueError('Final path exceeds remaining handover time at current speed scaling')
+        self.final_joints = positions[-1].copy()
+        self.submit_cartesian_plan(plan, duration)
+
+    def submit_cartesian_plan(self, plan, duration):
+        stretch = duration/plan.duration
+        goal = FollowJointTrajectory.Goal()
+        goal.trajectory.joint_names = list(JOINTS)
+        for t, q, v, a in zip(plan.times, plan.positions, plan.velocities, plan.accelerations):
+            point = JointTrajectoryPoint()
+            point.positions = q.tolist()
+            point.velocities = (v/stretch).tolist()
+            point.accelerations = (a/stretch**2).tolist()
+            point.time_from_start.sec, point.time_from_start.nanosec = divmod(round(t*stretch*1e9), 10**9)
+            goal.trajectory.points.append(point)
+        self.submit_goal(goal, plan.positions[-1].copy(), duration)
+
+    def cancel_search_plan(self):
+        if self.search_future is not None:
+            self.search_future.cancel()
+            self.search_future = None
+
+    def plan_held_search(self, now):
+        """Reach the preset TCP position without rotating the instrument on the way."""
+        if self.search_future is None:
+            if not self.fk_client.service_is_ready() or not self.cartesian_client.service_is_ready():
+                raise ValueError('MoveIt FK or Cartesian path service unavailable')
+            request = GetPositionFK.Request()
+            request.header.frame_id = self.cfg['frame']
+            request.fk_link_names = [self.cfg['tcp_frame']]
+            request.robot_state.is_diff = True
+            request.robot_state.joint_state.name = list(JOINTS)
+            request.robot_state.joint_state.position = self.start_joints.tolist()
+            self.search_start = None
+            self.search_requested = now
+            self.search_future = self.fk_client.call_async(request)
+            return
+        if now - self.search_requested > self.cfg['response_timeout_sec']:
+            raise ValueError('Start pose planning timeout')
+        if not self.search_future.done():
+            return
+        response = self.search_future.result()
+        self.search_future = None
+        if self.search_start is None:
+            if (response.error_code.val != 1 or len(response.pose_stamped) != 1
+                    or response.pose_stamped[0].header.frame_id != self.cfg['frame']):
+                raise ValueError('Start pose forward kinematics failed')
+            p = response.pose_stamped[0].pose.position
+            xyz = [p.x, p.y, p.z]
+            if not np.isfinite(xyz).all():
+                raise ValueError('Invalid start pose position')
+            self.search_start = self.reference[0].copy()
+            request = self.cartesian_request(self.search_start, xyz, self.held_orientation)
+            request.max_velocity_scaling_factor = .2
+            request.max_acceleration_scaling_factor = .2
+            self.search_requested = now
+            self.search_future = self.cartesian_client.call_async(request)
+            return
+        if (not self.stationary(now) or np.max(np.abs(self.reference[0]-self.search_start)) > 1e-4
+                or np.max(np.abs(self.joints-self.search_start)) > .01):
+            raise ValueError('Robot moved while planning start pose')
+        positions = self.cartesian_positions(response, self.search_start)
+        if np.max(np.abs(positions[-1]-self.start_joints)) > self.cfg['start_pose_tolerance_rad']:
+            raise ValueError('Preset joints incompatible with held TCP orientation or IK branch')
+        scale = self.cfg['start_pose_speed_scale']
+        plan = plan_grasp_trajectory(positions, .8*self.cfg['joint_velocity_rad_s']*scale,
+                                     .8*self.cfg['joint_acceleration_rad_s2']*scale**2, local_retiming=False)
+        self.submit_cartesian_plan(plan, max(plan.duration, self.cfg['trajectory_min_duration_sec']/scale))
+        self.start_pose_sent = True
 
     def advance_start_pose(self, now):
         """没有手时只发送一次有限的五次关节轨迹，到位后静止等手。"""
@@ -543,14 +951,18 @@ class CourseHandTracker:
         settled = self.actual_stopped(now) and np.max(np.abs(self.reference[1])) <= self.cfg['stopped_velocity_rad_s']
         pending = bool(self.goals or self.send_future is not None or self.unconfirmed_io)  # 未知目标响应不能当作起始位置已经到达
         if close and settled and not pending:
+            self.cancel_search_plan()
             self.start_pose_sent = True  # 本来就在预设位置时，不发送零距离动作
             self.hand_wait_started = now  # 到位之后才开启现有的等手期限
             self.set_state('WAITING_HAND')
         elif not self.start_pose_sent and self.send_future is None and not self.goals and self.scaling > 0.:
             try:
-                self.send_joint_target(self.start_joints)  # 与 tracking 共用参考预测、五次限速限加速度和有限目标发送
-                self.start_pose_sent = True
-            except ValueError as error:
+                if self.held_orientation is not None:
+                    self.plan_held_search(now)
+                else:
+                    self.send_joint_target(self.start_joints)
+                    self.start_pose_sent = True
+            except Exception as error:
                 self.stop('FAILED', 'Cannot plan delivery start pose: ' + str(error))
         elif (self.start_pose_sent and not pending and self.terminal_proof is not None
               and now-self.terminal_proof[1] > self.cfg['execution_margin_sec']):
@@ -581,7 +993,8 @@ class CourseHandTracker:
             return
         self.ik_future = None
         now = time.monotonic()
-        if (self.state != 'TRACKING' or not self.fresh_hand(now) or not self.fresh_joints(now)
+        if (self.state != 'TRACKING' or not self.recent_hand(now) or not self.fresh_joints(now)
+                or self.slowdown_since is not None or self.missing_frames or not self.valid_samples
                 or not self.fresh_reference(now) or not self.fresh_scaling(now) or self.scaling == 0):
             return
         try:
@@ -593,41 +1006,69 @@ class CourseHandTracker:
             q_target = np.array([joints.position[joints.name.index(name)] for name in JOINTS])
             if not np.isfinite(q_target).all() or np.max(np.abs(q_target-self.joints)) > self.cfg['ik_max_joint_step_rad']:
                 raise ValueError('IK branch jump or invalid joint target')  # 不执行跨圈或突然换支的逆解
-            self.send_joint_target(q_target)  # 原来的 tracking 执行计算原样提取为共用函数
+            # 异步求解期间预设轨迹可能已从低速起步进入加速段。
+            if self.handover_ready(now):
+                self.send_joint_target(q_target)
         except Exception as error:
             self.node.get_logger().warning('Course PBVS IK/trajectory skipped: ' + str(error), throttle_duration_sec=2.)  # 不可行目标不能每个重规划周期刷屏
 
-    def send_joint_target(self, q_target):
-        """预设起始移动与 tracking 使用完全相同的连续关节轨迹执行适配。"""
-        q_target = np.asarray(q_target, dtype=float)  # 预设角度及 IK 角度都统一为六轴弧度向量
-        if q_target.shape != (6,) or not np.isfinite(q_target).all():
-            raise ValueError('Joint target must contain six finite angles')
-        now, generation = time.monotonic(), self.generation  # 沿用原目标的会话隔离
+    def predicted_reference(self):
         q0, v0, a0 = self.reference
         age = (self.node.get_clock().now().nanoseconds-self.reference_stamp)/1e9
         dt = age*self.scaling  # 与原 tracking 相同的虚拟时间参考预测
         predicted_q = q0 + v0*dt + .5*a0*dt*dt
         predicted_v = v0 + a0*dt
-        curve = plan_quintic(predicted_q, predicted_v, a0, q_target,
-            .8*self.cfg['joint_velocity_rad_s'], .8*self.cfg['joint_acceleration_rad_s2'],
-            self.cfg['trajectory_min_duration_sec'])  # 继承当前 q/v/a，终点零速，不在阶段交接时强制起点速度归零
+        return predicted_q, predicted_v, a0
+
+    def send_joint_target(self, q_target):
+        minimum = self.cfg['trajectory_min_duration_sec']
+        scale = 1.
+        if self.state == 'MOVING_TO_START':
+            scale = self.cfg['start_pose_speed_scale']
+            minimum /= scale
+        elif self.state == 'TRACKING':
+            # 五次平滑阶跃，两端的一阶、二阶导数均为零。延长起步段，保持原 IK 目标。
+            u = min(1., (self.tracking_elapsed or 0.) / self.ramp_duration)
+            minimum *= 2. - u**3 * (10. - 15.*u + 6.*u**2)
+        curve = plan_quintic(*self.predicted_reference(), q_target,
+            .8*self.cfg['joint_velocity_rad_s']*scale, .8*self.cfg['joint_acceleration_rad_s2']*scale**2,
+            minimum)
+        if self.state == 'TRACKING':
+            self.handover_pending = self.handover_braking = False
+        self.send_curve(curve)
+
+    def send_curve(self, curve):
+        q_target = curve.q_goal
         goal = FollowJointTrajectory.Goal()
         goal.trajectory.joint_names = list(JOINTS)
         point = JointTrajectoryPoint()
         point.positions, point.velocities, point.accelerations = q_target.tolist(), [0.]*6, [0.]*6
         point.time_from_start.sec, point.time_from_start.nanosec = divmod(round(curve.duration*1e9), 1_000_000_000)
         goal.trajectory.points.append(point)  # 同一控制器从当前参考状态做五次插值，不发送 t=0 的旧位置
+        self.submit_goal(goal, q_target, curve.duration)
+
+    def submit_goal(self, goal, q_target, duration):
+        if getattr(self.node, "stopping", lambda: False)():
+            self.stop("CANCELED", "Stop requested")
+            return
+        now, generation = time.monotonic(), self.generation
         self.goal_sequence += 1
         goal_id = self.goal_sequence
         for old in self.goals.values():
             if not old['superseded']:
                 old['superseded'], old['superseded_at'] = True, now  # 直接接替预设移动或上一条 tracking 目标，不先取消
-                old['retirement_duration'], old['progress'] = curve.duration, 0.
+                old['retirement_duration'], old['progress'] = duration, 0.
         self.goals[goal_id] = dict(handle=None, cancel_requested=False, superseded=False, superseded_at=None,
-                                  duration=curve.duration, progress=0., sent=now, target=q_target.copy())
+                                  duration=duration, progress=0., sent=now, target=q_target.copy())
         self.ever_sent = True
         try:
-            self.send_future = self.motion.send_goal_async(goal)
+            ingress = getattr(self.node, 'ingress', None)
+            with ingress.lock if ingress else nullcontext():
+                if ingress and ingress.blocked.is_set():
+                    self.goals.pop(goal_id)
+                    self.stop('CANCELED', 'Stop requested')
+                    return
+                self.send_future = self.motion.send_goal_async(goal)
             self.send_future.add_done_callback(lambda result: self.goal_response(result, generation, goal_id))
         except Exception as error:
             self.unconfirmed_io = True  # 发送失败仍可能已被服务端接受，不能冒充已停止
@@ -641,10 +1082,13 @@ class CourseHandTracker:
             handle = future.result()
             if not handle.accepted:
                 self.goals.pop(goal_id, None)
-                if self.state in ('TRACKING', 'MOVING_TO_START'):
+                if self.state in ('TRACKING', 'MOVING_TO_START', 'BRAKING', 'FINAL_APPROACH'):
                     self.stop('FAILED', 'Joint trajectory goal rejected')
                 return
             self.goals[goal_id]['handle'] = handle
+            if (self.state == 'TRACKING' and self.slowdown_since is None
+                    and not self.handover_pending and self.tracking_elapsed is None):
+                self.tracking_elapsed = 0.  # 第一条跟随目标受理后才开始按 UR 虚拟时间提速
             handle.get_result_async().add_done_callback(lambda result: self.motion_result(result, goal_id))
             if generation != self.generation or self.state in ('PAUSED', 'STOPPING', 'FAULT'):
                 self.cancel_motion()  # 停止期间迟到的接受结果也必须取消并等待终态
@@ -670,6 +1114,9 @@ class CourseHandTracker:
             self.stop('FAILED', 'Motion result error: ' + str(error))
 
     def begin_release(self, now):
+        if getattr(self.node, "stopping", lambda: False)():
+            self.stop("CANCELED", "Stop requested")
+            return
         if not self.release_tool:
             self.stop('ARRIVED', '测试递送已到位，夹爪保持原状')
             return
@@ -682,7 +1129,12 @@ class CourseHandTracker:
         self.release_started = now
         self.set_state('RELEASING')
         try:
-            self.release_future = self.release_client.call_async(Trigger.Request())
+            ingress = getattr(self.node, 'ingress', None)
+            with ingress.lock if ingress else nullcontext():
+                if ingress and ingress.blocked.is_set():
+                    self.stop('CANCELED', 'Stop requested')
+                    return
+                self.release_future = self.release_client.call_async(Trigger.Request())
             self.release_future.add_done_callback(self.release_done)
         except Exception as error:
             self.unconfirmed_io = True
@@ -694,6 +1146,8 @@ class CourseHandTracker:
         self.release_future = None
         try:
             response = future.result()
+            if response.success and self.stop_outcome is not None:
+                self.node.held_tool = None  # Already submitted release completed during STOP.
             self.stop('SUCCEEDED' if response.success else 'FAILED', 'Gripper release: ' + response.message)
         except Exception as error:
             self.unconfirmed_io = True  # 释放执行结果未知时保留占用

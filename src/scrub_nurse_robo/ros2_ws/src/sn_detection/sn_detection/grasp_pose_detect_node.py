@@ -1,6 +1,10 @@
 import os
+import json
+from collections import Counter
+from std_msgs.msg import String
 from pathlib import Path
 import rclpy
+from rcl_interfaces.msg import FloatingPointRange, ParameterDescriptor
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy  # 图像只保留最新帧，外参使用锁存
@@ -34,9 +38,25 @@ KEYPOINT_NAMES = (
     'bottom',
 )
 
+KEYPOINT_THRESHOLD_OVERRIDES = (
+    'clip', 'curved_grasper', 'straight_grasper', 'laparoscopic_scissors', 'needle_holder',
+)
+
 class GraspingNode(Node):
     def __init__(self, model_path):
         super().__init__('grasp_pose_detect')
+        thresholds = {
+            'yolo_confidence_threshold': 0.05,
+            'keypoint_confidence_threshold': 0.5,
+            **{f'{tool}_keypoint_confidence_threshold': 0.01 for tool in KEYPOINT_THRESHOLD_OVERRIDES},
+        }
+        for name, default in thresholds.items():
+            self.declare_parameter(
+                name, default,
+                ParameterDescriptor(floating_point_range=[
+                    FloatingPointRange(from_value=0.0, to_value=1.0, step=0.0)
+                ]),
+            )
 
         self.get_logger().info('Initializing Grasping Node...'
                                f'getting ultralytics from {ultralytics.__file__}')
@@ -65,12 +85,14 @@ class GraspingNode(Node):
 
         self.pose_pub = self.create_publisher(PoseStamped, '/target_grasp_pose', 10)
 
+        self.inventory_id = self.image_header = self.last_scan = None
+        self.inventory = self.create_publisher(String, '/instrument/detections', 10)
+        self.create_subscription(String, '/arm_task/grasp_started', self.start_inventory,
+                                 QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        self.create_timer(.5, self.scan_inventory)
         self.latest_color_img = None
         self.latest_depth_img = None
         self.intrinsics = None
-
-        self.declare_parameter('keypoint_confidence_threshold', 0.5)
-
 
         #new supported classes based on the new dataset
         self.support_class={
@@ -203,6 +225,7 @@ class GraspingNode(Node):
                 raise ValueError('Color size does not match calibration')  # 分辨率切换期间等待匹配图像
             scale = .001 if depth_msg.encoding == '16UC1' else 1.  # 同时支持毫米和米制深度
             sampler = DepthSampler(depth_img, scale, self.color_info, None if self.use_aligned_depth else self.depth_info, self.depth_extrinsics)  # 原始深度只在查询关键点时计算投影
+            self.image_header = color_msg.header
             self.latest_color_img, self.latest_depth_img = color_img, depth_img  # 保存同一个采集对
             self.depth_sampler, self.depth_scale = sampler, scale  # 几何上下文与图像一起更新
         except (ValueError, RuntimeError, cv2.error) as error:
@@ -217,11 +240,17 @@ class GraspingNode(Node):
             cv2.imshow('Camera Stream', display_img)  # 手动开启的器具预览
             cv2.waitKey(1)  # 默认关闭，避免空闲显示负载
 
+    def keypoint_threshold(self, detection):
+        tool = detection['class_name']
+        name = 'keypoint_confidence_threshold'
+        if tool in KEYPOINT_THRESHOLD_OVERRIDES:
+            name = f'{tool}_{name}'
+        return self.get_parameter(name).value
+
     def validate_keypoints(
         self,
         detection,
         required_indices=(0, 1, 2),
-        confidence_threshold=None,
     ):
         """Validate only the keypoints required by one strategy."""
         keypoints = np.asarray(
@@ -242,12 +271,7 @@ class GraspingNode(Node):
             )
             return False
 
-        if confidence_threshold is None:
-            confidence_threshold = float(
-                self.get_parameter(
-                    'keypoint_confidence_threshold'
-                ).value
-            )
+        confidence_threshold = self.keypoint_threshold(detection)
 
         image_height, image_width = (
             self.latest_color_img.shape[:2]
@@ -276,6 +300,48 @@ class GraspingNode(Node):
                 return False
         return True
     
+    def start_inventory(self, msg):
+        self.inventory_id = msg.data
+        self.last_scan = None
+
+    def detect_instruments(self):
+        threshold = self.get_parameter('yolo_confidence_threshold').value
+        return self.model(self.latest_color_img, conf=threshold, verbose=False)
+
+    def scan_inventory(self):
+        if self.inventory_id is None or not self.inventory.get_subscription_count():
+            return
+        header = self.image_header
+        try:
+            if (self.latest_color_img is None or header is None or
+                    self.get_clock().now().nanoseconds - rclpy.time.Time.from_msg(header.stamp).nanoseconds > 1000000000):
+                self.publish_inventory([], 'NO_FRAME')
+            elif self.last_scan != header.stamp:
+                self.publish_inventory(self.detect_instruments())
+        except Exception as error:
+            self.get_logger().warning(f'Inventory unavailable: {error}', throttle_duration_sec=5.)
+            self.publish_inventory([], 'ERROR')
+
+    def publish_inventory(self, results, status='OK'):
+        header = self.image_header
+        self.last_scan = header.stamp if header else None
+        objects = []
+        if results and results[0].obb is not None:
+            result = results[0]
+            boxes = result.obb
+            keypoints = result.keypoints.data.cpu().tolist() if result.keypoints is not None else []
+            for i, (cls, confidence, polygon) in enumerate(zip(
+                    boxes.cls.cpu().tolist(), boxes.conf.cpu().tolist(), boxes.xyxyxyxy.cpu().tolist())):
+                name = str(result.names[int(cls)]).strip().lower()
+                if name in self.support_class:
+                    objects.append(dict(target=name, confidence=confidence, obbPx=polygon,
+                                        keypoints=keypoints[i] if i < len(keypoints) else None))
+        counts = Counter(item['target'] for item in objects) if status == 'OK' else None
+        sample = dict(requestId=self.inventory_id, status=status, counts=counts, objects=objects,
+                      frameId=header.frame_id if header else None,
+                      stamp=dict(sec=header.stamp.sec, nanosec=header.stamp.nanosec) if header else None)
+        self.inventory.publish(String(data=json.dumps(sample, allow_nan=False)))
+
     def detect_grasp_pose(self, target_class):
         self.get_logger().info(f'Processing target: {target_class}')
 
@@ -290,7 +356,12 @@ class GraspingNode(Node):
             return None, message
 
         # Inference
-        results = self.model(self.latest_color_img, conf=0.05, verbose=False)
+        results = self.detect_instruments()
+        if self.inventory_id is not None:
+            try:
+                self.publish_inventory(results)
+            except Exception as error:
+                self.get_logger().warning(f'Inventory unavailable: {error}')
         if not results or results[0].obb is None or len(results[0].obb) == 0:
             message = 'No objects detected'
             self.get_logger().warn(message)
@@ -356,9 +427,7 @@ class GraspingNode(Node):
             detection['keypoints'],
             dtype=np.float64,
         )
-        threshold = float(
-            self.get_parameter('keypoint_confidence_threshold').value
-        )
+        threshold = self.keypoint_threshold(detection)
 
         # Draw a lightly filled OBB so the selected instance is unambiguous.
         if box_points.shape == (4, 2) and np.all(np.isfinite(box_points)):
@@ -714,7 +783,6 @@ class GraspingNode(Node):
                 KPT_MIDDLE,
                 KPT_BOTTOM,
             ),
-            confidence_threshold=None,
         ):
             self.get_logger().warning(
                 'Forceps keypoints are invalid'
@@ -943,7 +1011,6 @@ class GraspingNode(Node):
                 KPT_MIDDLE,
                 KPT_BOTTOM,
             ),
-            confidence_threshold=0.01,
         ):
             self.get_logger().warning(
                 'Clip keypoints are invalid or missing'
@@ -1192,7 +1259,6 @@ class GraspingNode(Node):
                 KPT_MIDDLE,
                 KPT_BOTTOM,
             ),
-            confidence_threshold=0.01,
         ):
             self.get_logger().warning(
                 'Curved grasper keypoints are invalid'
@@ -1340,7 +1406,7 @@ class GraspingNode(Node):
         return self.calculate_curved_grasper_grasp(detection)
     
     def calculate_needle_holder_grasp(self, detection):
-        if not self.validate_keypoints(detection,required_indices=(KPT_HANDLE, KPT_MIDDLE),confidence_threshold=0.01):
+        if not self.validate_keypoints(detection, required_indices=(KPT_HANDLE, KPT_MIDDLE)):
             self.get_logger().warning(
                 'Needle holder keypoints are invalid or missing'
             )
@@ -1485,7 +1551,6 @@ class GraspingNode(Node):
                 KPT_HANDLE,
                 KPT_MIDDLE,
             ),
-            confidence_threshold=None,
         ):
             self.get_logger().warning(
                 'Mayo scissors handle/middle '

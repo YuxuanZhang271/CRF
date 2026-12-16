@@ -88,10 +88,20 @@ def decode(payload, device, kind):
         action, target = body.get('action'), body.get('target')
         if not isinstance(action, str) or not action or (target is not None and not isinstance(target, str)):
             raise ProtocolError('Invalid action or target', request, 'INVALID_PARAMS')
-        if action in ('move_to_startup_pose', 'deliver') and target is not None:
+        if action in ('move_to_startup_pose', 'deliver', 'stop') and target is not None:
             raise ProtocolError('This action requires target=null', request, 'INVALID_PARAMS')
-        if set(body) - {'action', 'target', 'params'} or body.get('params', {}) != {}:
-            raise ProtocolError('scrub-nurse supports an empty params object', request, 'INVALID_PARAMS')
+        params = body.get('params', {})
+        if (set(body) - {'action', 'target', 'params'} or not isinstance(params, dict)
+                or action == 'grasp_or_reuse'):
+            raise ProtocolError('Invalid command body', request, 'INVALID_PARAMS')
+        if params:
+            reuse = (action == 'grasp' and set(params) == {'reuseHeld'}
+                     and params['reuseHeld'] is True)
+            expected = params.get('expectedTarget')
+            guarded = (action == 'deliver' and set(params) == {'expectedTarget'}
+                       and isinstance(expected, str) and expected.isascii() and expected.isidentifier())
+            if not (reuse or guarded):
+                raise ProtocolError('Invalid action params', request, 'INVALID_PARAMS')
         try:
             action.encode('utf-8')
             if target is not None:
@@ -99,6 +109,8 @@ def decode(payload, device, kind):
         except UnicodeError as error:
             raise ProtocolError('Invalid Unicode in action or target', request) from error
         body = {'action': action, 'target': target}
+        if params:
+            body['params'] = params
     return {
         'Device': device, 'type': kind, 'timestamp': timestamp, 'sequenceId': sequence,
         'data': {'requestId': data['requestId'], 'ttlMs': ttl}, 'body': body,

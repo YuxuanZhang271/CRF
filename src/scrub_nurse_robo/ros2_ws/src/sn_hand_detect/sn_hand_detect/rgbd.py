@@ -37,13 +37,20 @@ class DepthSampler:  # 一个采集图像对的不可变采样上下文，禁止
                     or not np.isclose(np.linalg.det(self.rotation), 1., atol=1e-4)):
                 raise ValueError('Invalid depth-to-color extrinsics')  # 拒绝退化或反射变换
 
-    def point(self, pixel, radius=2):  # 返回彩色相机坐标中的三维点，失败返回 None
+    def color_ray(self, pixel):  # 彩色像素对应的去畸变射线，Z 分量为 1
         uv = np.asarray(pixel, dtype=float)  # 关键点允许亚像素坐标
         width, height = self.color_size  # 彩色图边界
         if (uv.shape != (2,) or not np.isfinite(uv).all()
                 or not (0 <= uv[0] < width and 0 <= uv[1] < height)):
             return None  # 越界点不夹到边缘，避免伪造目标
-        ray = np.r_[cv2.undistortPoints(uv.reshape(1, 1, 2), self.color_k, self.color_d).ravel(), 1.]  # 彩色像素对应的空间射线
+        return np.r_[cv2.undistortPoints(uv.reshape(1, 1, 2), self.color_k, self.color_d).ravel(), 1.]
+
+    def point(self, pixel, radius=2):
+        uv = np.asarray(pixel, dtype=float)
+        ray = self.color_ray(uv)
+        if ray is None:
+            return None
+        width, height = self.color_size
         if not self.raw:
             x, y = np.rint(uv).astype(int)  # 已对齐深度直接按彩色像素查询
             r = max(1, int(radius))  # 中值窗口至少覆盖邻域

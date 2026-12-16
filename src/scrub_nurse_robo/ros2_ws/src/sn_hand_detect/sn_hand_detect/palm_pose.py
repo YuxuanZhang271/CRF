@@ -125,3 +125,46 @@ def translate_palm_reference(position, previous_points, current_points, max_erro
     if not np.isfinite(result).all() or not .18 < result[2] < 3.:
         return None  # 仍须在相机有效测距范围内
     return result, None, int(good.sum())  # 无朝向的显式语义，下游继续使用位置与既有夹爪姿态选项
+
+
+def estimate_rtmpose_palm(landmarks, measured, sampler, allow_partial, sample, *,
+                          min_points, tolerance_m):
+    """Estimate Z from visible joints. Keep the original palm target, even as support changes."""
+    if all(measured[i] is not None for i in PALM_CENTER):
+        palm = np.asarray([measured[i] for i in PALM_CENTER])
+        # Reject implausible hand spans before averaging across a depth discontinuity.
+        span = np.max(np.linalg.norm(palm[:, None] - palm, axis=2))
+        if .01 <= span <= .16 and np.all((palm[:, 2] > .18) & (palm[:, 2] < 3.)):
+            center = palm.mean(axis=0)
+            return center, palm_rotation(palm, center), False
+    if not allow_partial:
+        return None
+
+    # Only the 2D center defines the target ray. Never read depth at an inferred pixel.
+    xy = np.mean([(landmarks[i].x, landmarks[i].y) for i in PALM_CENTER], axis=0)
+    ray = sampler.color_ray(xy * sampler.color_size)
+    if ray is None or not np.isfinite(ray).all():
+        return None
+
+    for indices in (PALM_CORE, PALM_SAMPLES, range(21)):
+        for i in indices:
+            if i not in measured:
+                measured[i] = sample(i)
+        points = np.asarray([measured[i] for i in indices if measured[i] is not None])
+        if len(points) < min_points:
+            continue
+        points = points[np.isfinite(points).all(axis=1) & (points[:, 2] > .18) & (points[:, 2] < 3.)]
+        if len(points) < min_points:
+            continue
+        z = points[:, 2]
+        inliers = points[np.abs(z - np.median(z)) <= tolerance_m]
+        if len(inliers) < max(min_points, len(points) // 2 + 1):
+            continue
+        if len(np.unique(inliers[:, :2].round(3), axis=0)) < min_points:
+            continue
+        center = ray * np.median(inliers[:, 2])
+        # Require spatial support near the palm, not three copies of one pixel.
+        if (np.max(np.linalg.norm(inliers - center, axis=1)) <= .16
+                and np.max(np.linalg.norm(inliers - inliers.mean(axis=0), axis=1)) >= .01):
+            return center, None, True
+    return None

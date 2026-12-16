@@ -1,4 +1,5 @@
 // Include standard libraries:
+#include <atomic>
 #include <string>
 #include <vector>
 
@@ -146,17 +147,31 @@ public:
             std::bind(&ActionServer::handle_goal, this, std::placeholders::_1, std::placeholders::_2),
             std::bind(&ActionServer::handle_cancel, this, std::placeholders::_1),
             std::bind(&ActionServer::handle_accepted, this, std::placeholders::_1));
-
+        // A cancellation can race with MoveIt submitting a newly planned trajectory.
+        stop_timer_ = create_wall_timer(std::chrono::milliseconds(50), [this]() {
+            if (active_ && stopping_) stop_motion();
+        });
     }
 
 private:
     rclcpp_action::Server<Move>::SharedPtr action_server_;
     
+    std::atomic<bool> active_{false}, stopping_{false};
+    rclcpp::TimerBase::SharedPtr stop_timer_;
+
+    void stop_motion()
+    {
+        if (param_ROB != "none") move_group_interface_ROB.stop();
+        if (param_EE != "none" && param_ENV != "bringup") move_group_interface_EE.stop();
+    }
+
     // ACCEPT GOAL and NOTIFY which ACTION is going to be exectuted:
     rclcpp_action::GoalResponse handle_goal(
         const rclcpp_action::GoalUUID & uuid,
         std::shared_ptr<const Move::Goal> goal)
     {
+        if (active_.exchange(true)) return rclcpp_action::GoalResponse::REJECT;
+        stopping_ = false;
         // 1. Obtain ACTION type + speed:
         std::string action;
         action = goal->action;
@@ -179,6 +194,8 @@ private:
         std::thread(
             [this, goal_handle]() {
                 execute(goal_handle);
+                RES = "none";
+                active_ = false;
             }).detach();
         
     }
@@ -189,15 +206,8 @@ private:
     {
         RCLCPP_INFO(this->get_logger(), "Received a cancel request.");
 
-        // We call the -> void moveit::planning_interface::MoveGroupInterface::stop(void) method,
-        // which stops any trajectory execution, if one is active.
-        if (param_ROB != "none"){
-            move_group_interface_ROB.stop();
-        }
-        if (param_EE != "none" && param_ENV != "bringup"){
-            move_group_interface_EE.stop();
-        }
-
+        stopping_ = true;
+        stop_motion();
         (void)goal_handle;
         return rclcpp_action::CancelResponse::ACCEPT;
     }
@@ -212,6 +222,19 @@ private:
 
         // DECLARE RESULT:
         auto result = std::make_shared<Move::Result>();
+
+        auto canceled = [&]() {
+            if (!stopping_ && !goal_handle->is_canceling()) return false;
+            stop_motion();
+            while (rclcpp::ok() && goal_handle->is_active() && !goal_handle->is_canceling())
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            if (goal_handle->is_canceling()) {
+                result->result = action + ":CANCELED";
+                goal_handle->canceled(result);
+            }
+            return true;
+        };
+        if (canceled()) return;
 
         // ===== ACTION EXECUTION ===== //
         moveit::planning_interface::MoveGroupInterface::Plan MyPlan;
@@ -336,17 +359,12 @@ private:
         }
 
         // EXECUTE:
+        if (canceled()) return;
         if (RES == "PLANNING: OK"){
 
             bool ExecSUCCESS = (move_group_interface_ROB.execute(MyPlan) == moveit::planning_interface::MoveItErrorCode::SUCCESS);
 
-            if (goal_handle->is_canceling()) {
-                RCLCPP_INFO(this->get_logger(), "Goal canceled.");
-                result->result = action + ":CANCELED";
-                goal_handle->canceled(result);
-                return;
-            } 
-            
+            if (canceled()) return;
             if (ExecSUCCESS){
                 RCLCPP_INFO(this->get_logger(), "%s - %s: Movement executed!", param_ROB.c_str(), action.c_str());
                 result->result = action + ":SUCCESS";
@@ -359,6 +377,7 @@ private:
 
         } else if (RES == "PLANNING: OK (EE)"){
             move_group_interface_EE.execute(MyPlan);
+            if (canceled()) return;
 
             if (goal_handle->is_canceling()) {
                 RCLCPP_INFO(this->get_logger(), "Goal canceled.");

@@ -25,8 +25,8 @@ HERE = Path(__file__).resolve().parent
 DEFAULT_MQTT_ADDRESS = ('127.0.0.1', 1883)
 CONSOLE_SOURCE = 'broker-console'
 ACTIONS = {
-    'scrub-nurse': {'move_to_startup_pose': '回原位', 'grasp': '抓取器械', 'deliver': '递送',
-                    'give': '递送＋器械（先抓取）', 'stop': '停止运动'},
+    'scrub-nurse': {'move_to_startup_pose': '回原位', 'grasp': '抓取器械', 'deliver': '仅递送（当前持械）',
+                    'give': '递送＋器械（同械免抓）', 'stop': '停止并松爪'},
     'arm-02': {'look_down': '朝下查看'},
 }
 TOOLS = {
@@ -264,23 +264,29 @@ class Console:
         if state in ('ACCEPTED', 'RUNNING'):
             return
         result = body.get('result')
-        if state != 'SUCCEEDED' or body.get('code') != 'OK' or not isinstance(result, dict):
+        if state == 'REJECTED' and body.get('code') == 'PRECONDITION_FAILED':
+            held = text(result.get('heldTarget')) if isinstance(result, dict) else ''
+            reason = '当前持有' + TOOLS[held] + '，与目标不符' if held in TOOLS else '持械条件未满足'
+            self.abort_chain(reason)
+        elif state != 'SUCCEEDED' or body.get('code') != 'OK' or not isinstance(result, dict):
             self.abort_chain('任务未成功')
         elif chain['step'] == 'deliver':
             chain.update(active=False, message='递送完成 · ' + text(result.get('outcome')))
-        elif result.get('target') != chain['target'] or result.get('gripConfirmation') != 'ACTUATOR_ACK':
+        elif (result.get('target') != chain['target']
+              or result.get('gripConfirmation') not in ('ACTUATOR_ACK', 'HELD_RECORD')):
             self.abort_chain('抓取确认不匹配')
         else:
             chain['active'] = False
+            progress = '已持有目标器械，跳过抓取' if result['gripConfirmation'] == 'HELD_RECORD' else '抓取完成'
             try:
-                sent = self.send('scrub-nurse', 'deliver', None)
+                sent = self.send('scrub-nurse', 'deliver', None, params={'expectedTarget': chain['target']})
             except ConnectionError:
                 chain['message'] = '递送未发送，请核实持械状态'
                 return
             packet = sent['packet']
             chain.update(step='deliver', current=packet['data']['requestId'], sequence=packet['sequenceId'],
                          event=0, deadline=monotonic()+120., active=sent['status'] == 'PENDING',
-                         message='抓取完成，正在递送' if sent['status'] == 'PENDING' else '递送状态未知，请核实持械状态')
+                         message=progress + '，正在递送' if sent['status'] == 'PENDING' else '递送状态未知，请核实持械状态')
 
     def snapshot(self, after):
         with self.lock:
@@ -316,16 +322,16 @@ class Console:
                 raise ValueError('组合任务进行中，可按 STOP 中断')
             if action != 'give':
                 return self.send(device, action, target)
-            sent = self.send(device, 'grasp', target)
+            sent = self.send(device, 'grasp', target, params={'reuseHeld': True})
             packet = sent['packet']
             key = packet['data']['requestId']
             self.chain = dict(grasp=key, current=key, sequence=packet['sequenceId'], step='grasp',
                               target=target, event=0, active=sent['status'] == 'PENDING',
-                              deadline=monotonic()+120., message='正在抓取' if sent['status'] == 'PENDING'
+                              deadline=monotonic()+120., message='正在核对持械或抓取' if sent['status'] == 'PENDING'
                               else '抓取状态未知，已取消自动递送')
             return sent
 
-    def send(self, device, action, target):
+    def send(self, device, action, target, *, params=None):
         with self.lock:
             if not self.client.is_connected() or (not self.connected and action != 'stop'):
                 raise ConnectionError('Broker 未连接，请连接后再发送')
@@ -342,6 +348,8 @@ class Console:
             'data': {'requestId': request_id, 'ttlMs': 5000},
             'body': {'action': action, 'target': target},
         }
+        if params:
+            packet['body']['params'] = params
         topic = f'/device/{device}/v1/command'
         properties = Properties(PacketTypes.PUBLISH)
         properties.ResponseTopic = f'/device/{device}/v1/response'

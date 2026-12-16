@@ -19,7 +19,7 @@ def stats_rig():  # 不初始化节点，直接执行生产统计方法
     node._last_right_stamp_ns = node._last_right_publish_monotonic = None
     clock, logs = NS(ros_ns=100_000_000_000, monotonic=10.), []
     node.get_clock = lambda: NS(now=lambda: NS(nanoseconds=clock.ros_ns))
-    node.get_logger = lambda: NS(info=logs.append)
+    node.get_logger = lambda: NS(debug=logs.append)
     with patch.object(module, 'time', NS(monotonic=lambda: clock.monotonic)):
         yield NS(module=module, node=node, clock=clock, logs=logs)
 

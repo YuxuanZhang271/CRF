@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 
+from concurrent.futures import Future
 import threading  # 收帧与推理分别执行
 import time  # 单调时钟用于耗时统计
 from collections import Counter, deque  # 有界缓存与拒帧计数
 from sn_hand_detect.rgbd import DepthSampler  # 两种深度输入共用关键点采样
-from sn_hand_detect.palm_pose import PALM_CORE, PALM_SAMPLES, estimate_partial_palm, landmark_in_image, palm_rotation, translate_palm_reference  # 掌部优先配准及有时限的实测位移回退
+from sn_hand_detect.palm_pose import (
+    PALM_CORE, PALM_SAMPLES, estimate_partial_palm, estimate_rtmpose_palm,
+    landmark_in_image, palm_rotation, translate_palm_reference,
+)
 
 import os  # 导入路径拼接所需的系统接口
 
@@ -29,6 +33,11 @@ from mediapipe.framework.formats import landmark_pb2  # 导入手部关键点检
 import pyrealsense2 as rs  # 导入 RealSense 像素深度反投影接口
 
 class RealSenseHandTrackerNode(Node):  # 使用器具相机的 RGB-D 图像检测手掌位置及平面朝向
+    hand_backend = 'mediapipe'
+    rtmpose_min_keypoint_score = .15
+    rtmpose_min_depth_points = 3
+    rtmpose_depth_tolerance_m = .045
+
     def __init__(self):  # 初始化对象所需的缓存、参数和通信接口
         super().__init__('realsense_hand_tracker_node')  # 初始化对象所需的缓存、参数和通信接口
         
@@ -78,21 +87,38 @@ class RealSenseHandTrackerNode(Node):  # 使用器具相机的 RGB-D 图像检�
                 or not np.isfinite(self.camera_z_offset)):  # 测量偏移必须是有限值，允许根据兼容需求正负调整
             raise ValueError('Invalid hand image timing or camera offset parameters')  # 拒绝当前非法参数或退化数据，交由调用方处理失败
 
-        # Configure MediaPipe Tasks Hand Landmarker
-        package_share=get_package_share_directory('sn_hand_detect')  # 查找安装后的 sn_hand_detect 共享目录
-        model_path=os.path.join(package_share,'models','hand_landmarker.task')  # 拼接已安装的手部关键点模型路径
-        base_options = python.BaseOptions(model_asset_path=model_path)  # 指定 MediaPipe 要加载的模型文件
-        options = vision.HandLandmarkerOptions(  # 配置最多双手的视频模式关键点检测与跟踪
-            base_options=base_options,  # 使用前面指定的手部检测模型文件
-            running_mode=vision.RunningMode.VIDEO,  # 使用连续视频跟踪模式，调用时要求时间戳递增
-            num_hands=2,  # 每帧最多检测两只手
-            min_hand_detection_confidence=0.6,  # 首次检出手部的最低置信度为 0.6
-            min_hand_presence_confidence=0.6,  # 手部关键点存在判断的最低置信度为 0.6
-            min_tracking_confidence=0.5  # 视频模式下手部跟踪最低置信度为 0.5
-        )  # 结束参数填写，完成HandLandmarkerOptions
-        self.landmarker = vision.HandLandmarker.create_from_options(options)  # 根据上述配置创建持续视频手部检测器
+        self.hand_backend = self.declare_parameter('hand_backend', self.hand_backend).value
+        if self.hand_backend not in ('mediapipe', 'rtmpose_m'):
+            raise ValueError("hand_backend must be 'mediapipe' or 'rtmpose_m'")
+        self.hand_inference_device = self.declare_parameter('hand_inference_device', 'gpu').value
+        if self.hand_inference_device not in ('gpu', 'cpu'):
+            raise ValueError("hand_inference_device must be 'gpu' or 'cpu'")
+
+        if self.hand_backend == 'rtmpose_m':
+            from sn_hand_detect.rtmpose import RTMPoseThresholds
+            self.rtmpose_thresholds = RTMPoseThresholds(
+                min_detection_score=self.declare_parameter(
+                    'rtmpose_min_detection_score', RTMPoseThresholds.min_detection_score).value,
+                min_presence_score=self.declare_parameter(
+                    'rtmpose_min_presence_score', RTMPoseThresholds.min_presence_score).value,
+                min_handedness_score=self.declare_parameter(
+                    'rtmpose_min_handedness_score', RTMPoseThresholds.min_handedness_score).value,
+            )
+        self.rtmpose_min_keypoint_score = self.declare_parameter(
+            'rtmpose_min_keypoint_score', self.rtmpose_min_keypoint_score).value
+        self.rtmpose_min_depth_points = self.declare_parameter(
+            'rtmpose_min_depth_points', self.rtmpose_min_depth_points).value
+        self.rtmpose_depth_tolerance_m = self.declare_parameter(
+            'rtmpose_depth_tolerance_m', self.rtmpose_depth_tolerance_m).value
+        if not np.isfinite(self.rtmpose_min_keypoint_score) or self.rtmpose_min_keypoint_score < 0:
+            raise ValueError('rtmpose_min_keypoint_score must be finite and non-negative')
+        if not 3 <= self.rtmpose_min_depth_points <= 21:
+            raise ValueError('rtmpose_min_depth_points must be between 3 and 21')
+        if not np.isfinite(self.rtmpose_depth_tolerance_m) or self.rtmpose_depth_tolerance_m <= 0:
+            raise ValueError('rtmpose_depth_tolerance_m must be finite and positive')
 
         self._condition = threading.Condition()  # 锁内只交换消息，不执行推理
+        self._preview_ready = threading.Condition()  # 预览独立等待，避免抢占 RGB-D 配对通知
         self._depths = deque(maxlen=12)  # 有界缓存用于按采集时刻配对
         self._pending = self._color_info = self._depth_info = self._extrinsics = None  # 最新待处理图像与标定
         self._preview = self._sampler = None  # 最新显示结果及工作线程专用采样上下文
@@ -134,10 +160,45 @@ class RealSenseHandTrackerNode(Node):  # 使用器具相机的 RGB-D 图像检�
             latched = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)  # 匹配驱动锁存外参
             self.extrinsics_sub = self.create_subscription(Extrinsics, self.get_parameter('depth_extrinsics_topic').value, lambda msg: self.receive_info(msg, '_extrinsics'), latched)  # 缓存深度到彩色变换
         self.diagnostic_timer = self.create_timer(2., self.report_stats)  # 工作线程卡顿时仍能统计接收情况
-        self._worker = threading.Thread(target=self.process_frames, name='hand_inference', daemon=True)  # 单个工作线程持有模型
-        self._worker.start()  # 所有接口就绪后才开始处理
+        ready = Future()
+        self._worker = threading.Thread(target=self.run_inference, args=(ready,), name='hand_inference', daemon=True)
+        self._worker.start()
+        ready.result()  # 初始化失败时由主线程报告，避免留下一直收帧却无法推理的节点
+        if self.hand_backend == 'rtmpose_m':
+            self.get_logger().info(f'RTMDet-Nano + RTMPose-M initialized on {self.hand_inference_device.upper()}')
+        else:
+            self.get_logger().info(f'MediaPipe Hand Landmarker initialized with {self.hand_inference_device.upper()} delegate')
 
-        self.get_logger().info("ROS 2 Node initialized using native pyrealsense2 deprojection.")  # 输出流程状态日志
+    def create_landmarker(self):
+        directory = os.path.join(get_package_share_directory('sn_hand_detect'), 'models')
+        if self.hand_backend == 'rtmpose_m':
+            from sn_hand_detect.rtmpose import RTMPose
+            return RTMPose(directory, self.hand_inference_device, self.rtmpose_thresholds)
+
+        model = os.path.join(directory, 'hand_landmarker.task')
+        delegate = python.BaseOptions.Delegate[self.hand_inference_device.upper()]
+        options = vision.HandLandmarkerOptions(
+            base_options=python.BaseOptions(model_asset_path=model, delegate=delegate),
+            running_mode=vision.RunningMode.VIDEO,
+            num_hands=2,
+            min_hand_detection_confidence=0.6,
+            min_hand_presence_confidence=0.6,
+            min_tracking_confidence=0.5,
+        )
+        return vision.HandLandmarker.create_from_options(options)
+
+    def run_inference(self, ready):
+        """在同一工作线程中创建、使用并释放推理资源。"""
+        try:
+            self.landmarker = self.create_landmarker()
+        except Exception as error:
+            ready.set_exception(error)
+            return
+        try:
+            ready.set_result(None)
+            self.process_frames()
+        finally:
+            self.landmarker.close()
 
     def count(self, name, value=1):  # 小范围加锁，统计不影响图像处理
         with self._condition:
@@ -259,13 +320,18 @@ class RealSenseHandTrackerNode(Node):  # 使用器具相机的 RGB-D 图像检�
         values['right_gap_max_ms'] = round(values['right_gap_max_ms'], 1)  # 本窗口完成的有效输出间隔最大值
         values['right_age_current_ms'] = None if last_stamp is None else round((self.get_clock().now().nanoseconds-last_stamp)/1e6, 1)  # 无新帧时年龄继续增加，不把空窗口显示成新鲜测量
         values['right_gap_current_ms'] = None if last_publish is None else round((time.monotonic()-last_publish)*1000, 1)  # 当前已多久没有有效右手输出
-        self.get_logger().info(f'Hand RGB-D/2s: {dict(values)} process_ms={average:.1f}/{maximum:.1f}')  # 用拒帧分类与耗时定位问题
+        self.get_logger().debug(f'Hand RGB-D/2s: {dict(values)} process_ms={average:.1f}/{maximum:.1f}')
 
     def preview_once(self):  # 仅由主线程调用 GUI，显示阻塞不会阻塞收帧或推理
-        with self._condition:
+        with self._preview_ready:
+            # 新帧立即唤醒；仅在断流时超时返回，处理窗口事件和退出请求。
+            self._preview_ready.wait_for(lambda: self._preview is not None, timeout=.05)
             result, self._preview = self._preview, None  # 显示结果也只保留最新一帧
-        if result is None or not self.get_parameter('show_preview').value:
+        if not self.get_parameter('show_preview').value:
             return  # 关闭显示时不绘图、不处理窗口
+        if result is None:
+            cv2.waitKey(1)
+            return
         frame, detection = result  # 当前结果已完成位姿发布
         if frame.shape[1] > 1280:  # 高分辨率预览等比缩小，避免窗口超过屏幕而看不到完整画面
             preview_height = max(1, round(frame.shape[0] * 1280 / frame.shape[1]))  # 保留整幅图像的宽高比，不裁剪视野
@@ -334,8 +400,11 @@ class RealSenseHandTrackerNode(Node):  # 使用器具相机的 RGB-D 图像检�
             self.get_logger().info(f'Hand-camera intrinsics updated: {msg.width}x{msg.height}, fx={intrinsics.fx:.3f}, fy={intrinsics.fy:.3f}')  # 输出实际尺寸和焦距
 
     def deproject_landmark(self, landmark, width, height):  # 从原分辨率对齐深度中稳健读取一个三维关键点
-        if not landmark_in_image(landmark):  # 模型可能预测屏外腕部，禁止把它夹到边缘当成可见点
-            return None  # 该点不能提供本帧的实测深度
+        if not landmark_in_image(landmark):
+            return None
+        if self.hand_backend == 'rtmpose_m':
+            if not np.isfinite(landmark.score) or landmark.score < self.rtmpose_min_keypoint_score:
+                return None
         if getattr(self, '_sampler', None) is not None:  # 工作线程使用固定图像对的标定
             return self._sampler.point((landmark.x * width, landmark.y * height))  # 返回彩色相机三维坐标
         x = max(0, min(int(landmark.x * width), width - 1))  # 归一化横坐标映射到原图像素
@@ -353,6 +422,19 @@ class RealSenseHandTrackerNode(Node):  # 使用器具相机的 RGB-D 图像检�
         height, width = frame_shape[:2]  # 关键点归一化坐标始终映射到实际深度尺寸
         points = [wrist_pos_3d] + [self.deproject_landmark(hand_landmarks[i], width, height) for i in (5, 9, 17)]  # 复用本图像已求得的手腕深度，避免再做一次相同的极线搜索
         measured = dict(zip((0, 5, 9, 17), points))  # 后续配准与短时位移回退共用实测点
+        if self.hand_backend == 'rtmpose_m' and self.tracking_point == 'palm':
+            estimate = estimate_rtmpose_palm(
+                hand_landmarks, measured, self._sampler, self.partial_hand_enabled,
+                lambda index: self.deproject_landmark(hand_landmarks[index], width, height),
+                min_points=self.rtmpose_min_depth_points, tolerance_m=self.rtmpose_depth_tolerance_m)
+            if estimate is None:
+                self.count('rtmpose_palm_rejected')
+                return False
+            position, rotation, partial = estimate
+            if partial:
+                self.count('rtmpose_visible_depth')
+            return self.publish_pose(position, rotation, hand_label, timestamp)
+
         capture_ns = getattr(timestamp, 'nanoseconds', None)  # 兼容离线时钟与 ROS 图像时刻
         if capture_ns is None and hasattr(timestamp, 'sec'):
             capture_ns = timestamp.sec*1_000_000_000 + timestamp.nanosec  # 保留采集时间，不能用处理完成时间更新参考
@@ -389,6 +471,9 @@ class RealSenseHandTrackerNode(Node):  # 使用器具相机的 RGB-D 图像检�
             if not hasattr(self, '_palm_references'):
                 self._palm_references = {}  # 离线调用同样使用独立缓存
             self._palm_references[hand_label.lower()] = (capture_ns, position.copy(), {i: np.asarray(p).copy() for i, p in measured.items() if i in PALM_CORE and p is not None})  # 不缓存手指弯曲点
+        return self.publish_pose(position, rotation, hand_label, timestamp)
+
+    def publish_pose(self, position, rotation, hand_label, timestamp):
         quat = np.zeros(4, dtype=np.float64) if rotation is None else R.from_matrix(rotation).as_quat()  # 无可靠朝向时仅发布位置，保持既有零哨兵协议
         msg = PoseStamped()  # 本消息是视觉测量，不是可直接执行的机械臂目标
         msg.header.stamp = timestamp  # 使用原始图像时刻供历史 TF 查询
@@ -449,19 +534,20 @@ class RealSenseHandTrackerNode(Node):  # 使用器具相机的 RGB-D 图像检�
             self.get_logger().warning('Hand-camera image size does not match CameraInfo; waiting for matching calibration', throttle_duration_sec=2.0)  # 提示等待相机发布对应尺寸标定
             return  # 不靠缩放旧焦距猜测新相机模型，避免改变视场时产生三维位置误差
 
-        rgb_frame = frame  # 先按推理宽度缩小，再转换颜色
-        if rgb_frame.shape[1] > self.inference_max_width:  # 只缩小神经网络输入，不缩小定位所用彩色图和深度图
-            ratio = self.inference_max_width / rgb_frame.shape[1]  # 保持宽高比，归一化关键点仍适用于原图
-            rgb_frame = cv2.resize(rgb_frame, (self.inference_max_width, max(1, round(rgb_frame.shape[0] * ratio))))  # 降低单相机实时推理负载
-        rgb_frame = cv2.cvtColor(rgb_frame, cv2.COLOR_BGR2RGB)  # 缩小后再转换颜色，减少高分辨率拷贝
-        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_frame)  # 把 RGB 数组封装为 MediaPipe 输入图像
-        
-        timestamp_ms = max(stamp.nanoseconds // 1_000_000, self.last_inference_timestamp_ms + 1)  # 使用真实采集间隔，毫秒取整时仍保证严格递增
-        self.last_inference_timestamp_ms = timestamp_ms  # 保存已送入视频检测器的时间，不再假设所有帧都按三十帧处理
-
-        try:  # 保护当前转换或异步操作，异常时由后续分支处理
-            inference_started = time.monotonic()  # 单独测量模型调用耗时
-            detection_result = self.landmarker.detect_for_video(mp_image, timestamp_ms)  # 在当前彩色图上检测或跟踪手部关键点
+        model_frame = frame
+        if frame.shape[1] > self.inference_max_width:
+            ratio = self.inference_max_width / frame.shape[1]
+            model_frame = cv2.resize(frame, (self.inference_max_width, max(1, round(frame.shape[0] * ratio))))
+        try:
+            inference_started = time.monotonic()
+            if self.hand_backend == 'rtmpose_m':
+                detection_result = self.landmarker.detect(model_frame)
+            else:
+                rgb = cv2.cvtColor(model_frame, cv2.COLOR_BGR2RGB)
+                mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+                timestamp_ms = max(stamp.nanoseconds // 1_000_000, self.last_inference_timestamp_ms + 1)
+                self.last_inference_timestamp_ms = timestamp_ms
+                detection_result = self.landmarker.detect_for_video(mp_image, timestamp_ms)
         except (ValueError, RuntimeError) as error:  # 本次转换、推理或异步请求异常时进入失败处理
             self.reject('inference_error')  # 通知控制器右手当前不可用于定位，立即暂停并取消运动
             self.get_logger().error(f'Hand detection failed: {error}')  # 输出导致本次操作失败的错误信息
@@ -482,20 +568,20 @@ class RealSenseHandTrackerNode(Node):  # 使用器具相机的 RGB-D 图像检�
             if hand_index < len(models):  # 新模型路径保留原始图像时刻及左右手一一对应
                 valid = self.calculate_hand_pose(landmarks, wrist, frame.shape, label, msg.header.stamp, models[hand_index])  # 部分掌部可见时配准剩余实测点
             else:
-                valid = self.calculate_hand_pose(landmarks, wrist, frame.shape, label, msg.header.stamp)  # 兼容没有米制手形的输入，沿用旧测量规则
+                valid = self.calculate_hand_pose(landmarks, wrist, frame.shape, label, msg.header.stamp)  # RTMPose 只提供二维坐标和关键点分数
             right_valid |= bool(valid) and label.lower() == 'right'  # 只累计右手有效性
         if right_valid:
             self.record_right_measurement(stamp)  # 以原始采集时刻统计延迟，不刷新过期判定依据
         self.right_visible_pub.publish(Bool(data=right_valid))  # 每个处理完成的图像发布一次检测状态
         self.count('valid_right' if right_valid else ('right_depth_invalid' if right_seen else 'no_right_detected'))  # 区分无有效手与接收中断
         if self.get_parameter('show_preview').value:  # 关闭预览时连绘制也跳过
-            with self._condition:  # 只交换显示引用，GUI 不阻塞推理
+            with self._preview_ready:
                 self._preview = (frame, detection_result)  # 旧预览可被直接覆盖
+                self._preview_ready.notify()
 
     def destroy_node(self):  # 关闭视觉资源并销毁 ROS 节点
-        self.stop_worker()  # 等待计算结束后再销毁模型
+        self.stop_worker()  # 等待工作线程关闭模型
         cv2.destroyAllWindows()  # 由主线程关闭预览窗口
-        self.landmarker.close()  # 关闭 MediaPipe 检测器并释放模型资源
         super().destroy_node()  # 调用 ROS 基类释放节点通信资源
 
 def main(args=None):  # ROS 收帧、模型推理、GUI 分别执行
@@ -514,7 +600,6 @@ def main(args=None):  # ROS 收帧、模型推理、GUI 分别执行
     try:
         while rclpy.ok():  # 主线程只负责可选预览
             node.preview_once()  # GUI 的线程亲和性由主线程满足
-            time.sleep(.1)  # 预览最多十赫兹，检测不受此限频影响
     except KeyboardInterrupt:
         pass  # 统一执行下方资源清理
     finally:

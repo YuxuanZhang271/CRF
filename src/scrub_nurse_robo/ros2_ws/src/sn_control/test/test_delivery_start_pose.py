@@ -1,4 +1,4 @@
-"""离线验证递送找手的预设移动与原 tracking 直接接替，不连接 ROS 或机械臂。"""
+"""离线验证递送找手、降速交接和跟随起步，不连接 ROS 或机械臂。"""
 
 import ast  # 从真实主节点提取语音入口，避免加载硬件和其他业务依赖
 from pathlib import Path  # 定位当前工作区源码
@@ -15,6 +15,7 @@ from test_course_hand_tracking import (Message, accept, advance, feedback, hand,
 @pytest.fixture
 def search(rig):
     rig.tracker.cfg['use_start_pose'] = True  # 为本组启用工程中的新准备阶段
+    rig.tracker.cfg['first_hand_wait_sec'] = 0.  # 单独测试首帧等待，其余用例从预设运动开始
     rig.tracker.start_joints = rig.tracker.joints + [.3, -.2, .1, 0., 0., 0.]  # 小范围合成预设目标
     rig.tracker.cfg['start_pose_deg'] = np.rad2deg(rig.tracker.start_joints).tolist()
     return rig
@@ -46,6 +47,34 @@ def test_no_hand_moves_to_preset_using_finite_quintic_goal(search):
     assert np.allclose(goal.points[0].positions, search.tracker.start_joints)
     assert goal.points[0].velocities == goal.points[0].accelerations == [0.]*6
     assert not search.node.release.calls
+
+
+def test_new_hand_during_grace_skips_preset(rig):
+    t = rig.tracker
+    t.cfg['use_start_pose'] = True
+    hand(t, rig.now)
+    start_without_hand(rig)
+    assert t.state == 'WAITING_HAND' and not rig.node.motion.calls
+    advance(rig, .1)
+    assert t.state == 'TRACKING' and len(rig.node.ik.calls) == 1
+    assert not t.start_pose_sent and not rig.node.motion.calls
+
+
+def test_no_hand_waits_then_starts_with_reduced_limits(rig, monkeypatch):
+    t = rig.tracker
+    t.cfg['use_start_pose'] = True
+    observed = []
+    planner = rig.module.plan_quintic
+    def capture(*args):
+        observed.append(args)
+        return planner(*args)
+    monkeypatch.setattr(rig.module, 'plan_quintic', capture)
+    start_without_hand(rig)
+    advance(rig, .19, point=None)
+    assert not rig.node.motion.calls
+    advance(rig, .02, point=None)
+    assert t.state == 'MOVING_TO_START' and len(observed) == 1
+    assert observed[0][4:] == pytest.approx((.8 * .65, 2. * .65**2, .4 / .65))
 
 
 def test_hand_already_visible_skips_preset_and_uses_original_tracking(search):
@@ -81,9 +110,9 @@ def test_handoff_preserves_nonzero_reference_velocity_acceleration_and_does_not_
         return curve
     monkeypatch.setattr(search.module, 'plan_quintic', capture)
     search.now[0] += .1
-    feedback(search.tracker, search.now, speed=.04)  # 手出现时机械臂仍在运动
+    feedback(search.tracker, search.now, speed=.02)  # 手出现时机械臂仍在低速运动
     q = search.tracker.joints + .01
-    reference(search.tracker, search.now, speed=.2, acceleration=.1, position=q)
+    reference(search.tracker, search.now, speed=.1, acceleration=.1, position=q)
     search.tracker.scaling_callback(Message(20.))
     search.now[0] += .05  # 留出可验证的反馈传输年龄
     hand(search.tracker, search.now)
@@ -93,11 +122,85 @@ def test_handoff_preserves_nonzero_reference_velocity_acceleration_and_does_not_
     assert len(search.node.motion.calls) == 2 and initial.cancel_calls == 0  # 直接接替，不能先停住
     args, curve = observed[0]
     dt = .05*.2  # 与原 tracking 一样，使用 UR 缩放后的虚拟时间预测参考
-    expected = (q+.2*dt+.5*.1*dt*dt, np.full(6, .2+.1*dt), np.full(6, .1))
+    expected = (q+.1*dt+.5*.1*dt*dt, np.full(6, .1+.1*dt), np.full(6, .1))
     for actual, value in zip(curve.sample(0.), expected):
         assert np.allclose(actual, value)  # 交接时 q/v/a 连续，不把起点速度强制清零
     assert np.allclose(args[3], search.tracker.joints+.1)
     assert search.tracker.goals[1]['superseded']  # 初始移动也使用已有的替代目标终态处理
+
+
+def fast_handover(case):
+    t = case.tracker
+    t.start_joints = t.joints + .6
+    start_without_hand(case)
+    preset = accept(case)
+    advance(case, .5, speed=.35)
+    assert t.state == 'TRACKING' and t.handover_pending and not case.node.ik.calls
+    assert len(case.node.motion.calls) == 2 and not preset.cancel_calls
+    brake = accept(case)
+    terminal(preset, canceled=True, code=-1)
+    return brake
+
+
+def test_fast_preset_slows_once_then_tracks_latest_hand_before_standstill(search):
+    brake = fast_handover(search)
+    t = search.tracker
+    target = t.goals[t.goal_sequence]['target']
+    assert np.all(t.joints < target) and np.all(target < t.start_joints)
+    advance(search, .1, speed=.25)
+    assert len(search.node.motion.calls) == 2 and not search.node.ik.calls
+    advance(search, .18, point=(-.2, 0., 0.), speed=.04)
+    assert search.node.ik.requests[-1].ik_request.pose_stamped.pose.position.x < 0
+    solve_ik(search, delta=-.05)
+    assert len(search.node.motion.calls) == 3 and not brake.cancel_calls
+    assert t.goals[t.goal_sequence]['duration'] >= .8
+
+
+def test_loss_during_handover_keeps_deceleration_and_stop_cancels_immediately(search):
+    brake = fast_handover(search)
+    for _ in range(5):
+        search.tracker.visibility_callback(Message(False))
+    search.tracker.tick()
+    assert search.tracker.state == 'BRAKING' and len(search.node.motion.calls) == 2
+    assert not brake.cancel_calls and not search.node.ik.calls
+    search.tracker.stop('CANCELED', 'Stop requested')
+    assert brake.cancel_calls == 1 and not search.node.release.calls
+
+
+def test_first_ik_cannot_redirect_preset_if_it_accelerated_during_solve(search):
+    t = search.tracker
+    t.start_joints = t.joints + .6
+    start_without_hand(search)
+    preset = accept(search)
+    advance(search, .08, speed=.04)
+    assert len(search.node.ik.calls) == 1
+    search.now[0] += .1
+    feedback(t, search.now, speed=.1)
+    reference(t, search.now, speed=.1, acceleration=.7)
+    solve_ik(search, delta=-.05)
+    assert not preset.cancel_calls and t.handover_braking
+    assert np.all(t.goals[t.goal_sequence]['target'] > t.joints)
+    assert t.tracking_elapsed is None
+
+
+def test_near_preset_natural_deceleration_before_tracking(search):
+    t = search.tracker
+    start_without_hand(search)
+    preset = accept(search)
+    advance(search, t.goals[1]['duration'] - .25, speed=.18)
+    assert not search.node.ik.calls and len(search.node.motion.calls) == 1
+    advance(search, .16, speed=.04)
+    assert len(search.node.ik.calls) == 1 and not preset.cancel_calls
+
+
+def test_wait_for_reference_acceleration_to_settle_before_preset(search):
+    search.now[0] += .01
+    feedback(search.tracker, search.now)
+    reference(search.tracker, search.now, acceleration=.2)
+    start_without_hand(search)
+    assert search.tracker.state == 'WAITING_HAND' and not search.node.motion.calls
+    advance(search, .03, point=None)
+    assert search.tracker.state == 'MOVING_TO_START' and len(search.node.motion.calls) == 1
 
 
 def test_hand_before_initial_acceptance_waits_for_acceptance_then_redirects(search):
@@ -270,3 +373,59 @@ def test_busy_message_identifies_another_grasp_workflow_without_claiming_a_deliv
               active_grasp_target='scissors')
     message = namespace['workflow_busy_message'](node)
     assert 'delivery state=IDLE' in message and 'grasp_target=scissors' in message
+
+
+def request_held_search(case):
+    tracker = case.tracker
+    orientation = case.module.Rotation.from_euler('xyz', [176., 0., 22.], degrees=True)
+    assert tracker.request_start(world_rotation=orientation)
+    tracker.tick()
+    request, = case.node.fk.requests
+    assert request.header.frame_id == 'world' and request.fk_link_names == ['tcp']
+    np.testing.assert_allclose(request.robot_state.joint_state.position, tracker.start_joints)
+    assert not case.node.motion.calls
+    pose = NS(header=NS(frame_id='world'), pose=NS(position=NS(x=.15, y=.28, z=.95)))
+    case.node.fk.calls[-1].set_result(NS(error_code=NS(val=1), pose_stamped=[pose]))
+    advance(case, .03, point=None)
+    request, = case.node.cartesian.requests
+    assert request.avoid_collisions
+    waypoint, = request.waypoints
+    assert waypoint.position.z == .95
+    q = waypoint.orientation
+    actual = case.module.Rotation.from_quat([q.x, q.y, q.z, q.w])
+    assert (orientation.inv()*actual).magnitude() < 1e-10
+    return orientation
+
+
+def test_held_search_keeps_orientation_and_checks_cartesian_path(search):
+    request_held_search(search)
+    t = search.tracker
+    path = NS(joint_names=list(tracker_module_joints()), points=[
+        NS(positions=q) for q in np.linspace(t.joints, t.start_joints, 10)])
+    search.node.cartesian.calls[0].set_result(
+        NS(error_code=NS(val=1), fraction=1., solution=NS(joint_trajectory=path)))
+    advance(search, .03, point=None)
+    goal, = search.node.motion.requests
+    assert len(goal.trajectory.points) == 10 and t.start_pose_sent
+    np.testing.assert_allclose(goal.trajectory.points[-1].positions, t.start_joints)
+
+
+@pytest.mark.parametrize('event', ['hand', 'stop', 'incomplete', 'timeout'])
+def test_held_search_never_sends_obsolete_or_incomplete_motion(search, event):
+    orientation = request_held_search(search)
+    future = search.node.cartesian.calls[0]
+    if event == 'hand':
+        advance(search, .03)
+        assert search.tracker.state == 'TRACKING' and future.cancelled()
+        np.testing.assert_allclose(search.tracker.downward_orientation, orientation.as_matrix())
+    elif event == 'stop':
+        search.tracker.stop('CANCELED', 'Stop requested')
+        assert future.cancelled()
+    elif event == 'incomplete':
+        future.set_result(NS(error_code=NS(val=1), fraction=.5))
+        advance(search, .03, point=None)
+        assert search.tracker.state == 'STOPPING'
+    else:
+        advance(search, .6, point=None)
+        assert search.tracker.state == 'STOPPING' and future.cancelled()
+    assert not search.node.motion.calls and not search.node.release.calls

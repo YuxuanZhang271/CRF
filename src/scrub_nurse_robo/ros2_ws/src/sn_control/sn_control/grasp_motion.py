@@ -1,7 +1,8 @@
-"""Plan and execute a single blended approach and descent to a detected grasp."""
+"""Plan and verify the approach and a vertical lift with simultaneous TCP recovery."""
 
 from functools import partial
 import math
+from contextlib import nullcontext
 import time
 
 import numpy as np
@@ -20,6 +21,18 @@ from trajectory_msgs.msg import JointTrajectoryPoint
 
 from sn_control.course_hand_tracking import JOINTS
 from sn_control.grasp_trajectory import plan_grasp_trajectory
+
+
+HALF_TURN = Rotation.from_euler('z', math.pi)
+WRIST_LIMIT = math.pi / 2
+
+
+def nearest_grasp_rotation(current, target):
+    """A parallel grasp has two equivalent directions about the local TCP Z axis."""
+    reverse = target * HALF_TURN
+    direct_angle = (current.inv() * target).magnitude()
+    reverse_angle = (current.inv() * reverse).magnitude()
+    return reverse if reverse_angle + 1e-9 < direct_angle else target
 
 
 def blended_waypoints(current, target, clearance, blend):
@@ -53,18 +66,24 @@ class GraspMotion:
     planning_timeout = 12.
     max_execution_time = 120.
     max_validity_samples = 1000
+    # Leave headroom in the default ROS service history (depth 10).
+    validation_window = 8
 
     def __init__(self, node, feedback, on_finished):
         self.node, self.feedback, self.on_finished = node, feedback, on_finished
         self.cfg = {}
         for name, default in [('joint_velocity_rad_s', .5), ('joint_acceleration_rad_s2', 1.),
-                              ('cartesian_step_m', .005), ('blend_m', .01),
+                              ('cartesian_step_m', .005), ('blend_m', .01), ('lift_m', .065),
                               ('arrival_position_m', .005), ('arrival_rotation_rad', .05)]:
             node.declare_parameter('grasp_' + name, default)
             value = float(node.get_parameter('grasp_' + name).value)
             if not math.isfinite(value) or value <= 0.:
                 raise ValueError('grasp_' + name + ' must be positive and finite')
             self.cfg[name] = value
+        if self.cfg['lift_m'] <= self.cfg['arrival_position_m']:
+            raise ValueError('grasp_lift_m must exceed the TCP position tolerance')
+        self.restore_tolerance = min(self.cfg['arrival_rotation_rad'],
+                                     feedback.cfg.get('rotation_tolerance_rad', math.radians(.5)))
         self.cartesian = node.create_client(GetCartesianPath, '/compute_cartesian_path')
         self.validity = node.create_client(GetStateValidity, '/check_state_validity')
         # Same controller and feedback as the delivery tracker. The RBT workflow
@@ -99,11 +118,24 @@ class GraspMotion:
             return False
         self.target = xyz
         self.target_rotation = Rotation.from_quat(quaternion)
-        self.motion_sent = False
         self.clearance = clearance
         self.prepare = prepare
+        self.begin_phase('approach')
+        return True
+
+    def begin_phase(self, phase):
+        self.phase = phase
+        self.motion_sent = False
+        self.phase_stamp = self.node.get_clock().now().nanoseconds
         self.deadline = time.monotonic() + self.planning_timeout
+        self.node.get_logger().info('Grasp phase: ' + phase)
         self.set_state('WAITING_INPUTS')
+
+    def start_lift(self):
+        """Called only after the gripper has acknowledged the grasp."""
+        if self.active or self.feedback.active or self.phase != 'approach':
+            return False
+        self.begin_phase('lift')
         return True
 
     def stop_callback(self, request, response):
@@ -163,6 +195,38 @@ class GraspMotion:
     def request_path(self, current):
         position, orientation = current
         self.start_joints = self.feedback.reference[0].copy()
+        self.path_start = current
+        if self.phase == 'approach':
+            # Sample world -> tcp after startup, before changing any joint for this pick.
+            self.startup_rotation = orientation
+            self.target_rotation = nearest_grasp_rotation(orientation, self.target_rotation)
+            self.alternate_rotation = self.target_rotation * HALF_TURN
+        else:
+            if (np.linalg.norm(position - self.target) > self.cfg['arrival_position_m']
+                    or (orientation.inv() * self.target_rotation).magnitude() > self.cfg['arrival_rotation_rad']):
+                raise ValueError('TCP moved between grasp phases')
+            self.target = position.copy()
+            self.target[2] += self.cfg['lift_m']
+            self.target_rotation = self.startup_rotation
+        self.plan_cartesian()
+
+    def waypoints(self):
+        position, orientation = self.path_start
+        if self.phase == 'lift':
+            # Share one path parameter for vertical travel and shortest-arc rotation.
+            # The joint retimer eases both together at the ends of this single goal.
+            vector = (orientation.inv() * self.target_rotation).as_rotvec()
+            count = max(2, math.ceil(np.linalg.norm(vector) / .1))
+            for step in range(1, count + 1):
+                u = step / count
+                yield position + u * (self.target - position), orientation * Rotation.from_rotvec(u * vector)
+        else:
+            blend = self.cfg['blend_m']
+            raises = position[2] < self.target[2] + self.clearance + blend
+            for i, xyz in enumerate(blended_waypoints(position, self.target, self.clearance, blend)):
+                yield xyz, orientation if i == 0 and raises else self.target_rotation
+
+    def plan_cartesian(self):
         request = GetCartesianPath.Request()
         request.header.frame_id = 'world'
         request.group_name = self.group
@@ -175,14 +239,9 @@ class GraspMotion:
         request.revolute_jump_threshold = .25
         request.max_velocity_scaling_factor = .2
         request.max_acceleration_scaling_factor = .2
-        blend = self.cfg['blend_m']
-        raises_to_clearance = position[2] < self.target[2] + self.clearance + blend
-        positions = blended_waypoints(position, self.target, self.clearance, blend)
-        for i, xyz in enumerate(positions):
+        for xyz, rotation in self.waypoints():
             pose = Pose()
             pose.position.x, pose.position.y, pose.position.z = map(float, xyz)
-            # A clearance lift at the start holds the actual orientation.
-            rotation = orientation if i == 0 and raises_to_clearance else self.target_rotation
             pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w = map(float, rotation.as_quat())
             request.waypoints.append(pose)
         self.set_state('PLANNING')
@@ -198,31 +257,52 @@ class GraspMotion:
             raise ValueError('Grasp path does not start at the checked controller reference')
         if np.max(np.abs(np.diff(positions, axis=0))) > .25:
             raise ValueError('Grasp path contains a joint branch jump')
+        # Base/shoulder motion can make the nearest TCP orientation the longer wrist path.
+        if self.phase == 'approach':
+            wrist = positions[:, -1] - self.start_joints[-1]
+            if np.max(np.abs(wrist)) > WRIST_LIMIT + 1e-6:
+                if self.alternate_rotation is None:
+                    raise ValueError('Neither grasp direction keeps wrist_3 within 90 deg of start')
+                self.target_rotation, self.alternate_rotation = self.alternate_rotation, None
+                self.node.get_logger().info('Grasp wrist travel exceeds 90 deg; checking opposite direction')
+                self.plan_cartesian()
+                return
+            self.node.get_logger().info(f'Grasp wrist_3 change: {math.degrees(wrist[-1]):+.1f} deg')
         self.plan = plan_grasp_trajectory(
-            positions, .8*self.cfg['joint_velocity_rad_s'], .8*self.cfg['joint_acceleration_rad_s2'])
+            positions, .8*self.cfg['joint_velocity_rad_s'], .8*self.cfg['joint_acceleration_rad_s2'],
+            local_retiming=self.phase == 'approach')
+        self.node.get_logger().info(
+            f'Grasp {self.phase} plan: {len(self.plan.times)} points, {self.plan.duration:.2f} s')
         if self.plan.duration > self.max_execution_time - 3.:
             raise ValueError('Grasp trajectory exceeds execution budget')
         samples = self.plan.validation_positions(max_joint_step=.02)
         if len(samples) > self.max_validity_samples:
             raise ValueError('Grasp path exceeds collision sampling budget')
-        self.check_positions = iter(samples)
-        self.check_complete = False
+        self.check_positions = samples
+        self.check_sent = self.check_passed = 0
+        self.validation_started = time.monotonic()
         self.set_state('VALIDATING')
+        self.fill_validation_window()
 
-    def check_path(self):
-        while not self.check_complete and len(self.pending) < 12:
-            position = next(self.check_positions, None)
-            if position is None:
-                self.check_complete = True
-                break
+    def fill_validation_window(self):
+        while self.check_sent < len(self.check_positions) and len(self.pending) < self.validation_window:
+            if time.monotonic() > self.deadline or getattr(self.node, 'stopping', lambda: False)():
+                return
+            index = self.check_sent
             request = GetStateValidity.Request()
             request.group_name = self.group
             request.robot_state.is_diff = True
             request.robot_state.joint_state.name = list(JOINTS)
-            request.robot_state.joint_state.position = position.tolist()
-            self.call(self.validity, request, self.validity_done)
-        if self.check_complete and not self.pending:
-            self.set_state('READY_TO_PREPARE')
+            request.robot_state.joint_state.position = self.check_positions[index].tolist()
+            self.check_sent += 1
+            self.call(self.validity, request, partial(self.validity_done, index))
+
+    def validity_done(self, index, response):
+        if not response.valid:
+            raise ValueError(f'Grasp spline failed MoveIt state validity check '
+                             f'at sample {index + 1}/{len(self.check_positions)}')
+        self.check_passed += 1
+        self.fill_validation_window()
 
     def check_start(self):
         # The first waypoint is at t=0, so an altered reference cannot be
@@ -231,6 +311,9 @@ class GraspMotion:
             raise ValueError('Robot reference changed while planning the grasp')
 
     def prepare_gripper(self):
+        if getattr(self.node, "stopping", lambda: False)():
+            self.stop("Stop requested")
+            return
         self.check_start()
         result = self.prepare()
         if not result['Success']:
@@ -241,6 +324,9 @@ class GraspMotion:
         self.set_state('READY_TO_EXECUTE')
 
     def send_goal(self, now):
+        if getattr(self.node, "stopping", lambda: False)():
+            self.stop("Stop requested")
+            return
         if not self.motion.server_is_ready():
             raise ValueError('Grasp trajectory action is unavailable')
         self.check_start()
@@ -256,15 +342,17 @@ class GraspMotion:
         self.motion_sent = True
         self.set_state('EXECUTING')
         try:
-            self.send_future = self.motion.send_goal_async(goal)
+            ingress = getattr(self.node, 'ingress', None)
+            with ingress.lock if ingress else nullcontext():
+                if ingress and ingress.blocked.is_set():
+                    self.motion_sent = False
+                    self.stop('Stop requested')
+                    return
+                self.send_future = self.motion.send_goal_async(goal)
             self.send_future.add_done_callback(self.goal_response)
         except Exception:
             self.unknown_motion = True
             raise
-
-    def validity_done(self, response):
-        if not response.valid:
-            raise ValueError('Grasp spline failed MoveIt state validity check')
 
     def goal_response(self, future):
         self.send_future = None
@@ -310,7 +398,9 @@ class GraspMotion:
         if not self.active or self.state in ('STOPPING', 'FAULT'):
             return
         self.reason = reason
-        self.pending.clear()
+        pending, self.pending = self.pending, set()
+        for future in pending:
+            future.cancel()
         self.deadline = time.monotonic() + self.stop_timeout
         self.set_state('STOPPING')
         self.cancel_goal()
@@ -320,6 +410,8 @@ class GraspMotion:
         self.on_finished(success, reason)
 
     def tick(self):
+        if getattr(self.node, "stopping", lambda: False)():
+            self.stop("Stop requested")
         if not self.active:
             return
         now, fb = time.monotonic(), self.feedback
@@ -344,7 +436,12 @@ class GraspMotion:
                     self.stop('Grasp trajectory execution timeout')
                 return
             if now > self.deadline:
-                self.stop('Grasp timed out in ' + self.state)
+                reason = 'Grasp timed out in ' + self.state
+                if self.state == 'VALIDATING':
+                    reason += (f' (passed={self.check_passed}/{len(self.check_positions)}, '
+                               f'sent={self.check_sent}, pending={len(self.pending)}, '
+                               f'elapsed={now - self.validation_started:.2f}s)')
+                self.stop(reason)
                 return
             if self.state == 'WAITING_INPUTS':
                 if (self.inputs_ready(now) and self.motion.server_is_ready()
@@ -352,9 +449,10 @@ class GraspMotion:
                                 (self.cartesian, self.validity, self.controller_parameters))):
                     self.request_configuration()
             elif self.state == 'READY_TO_PLAN' and self.inputs_ready(now):
-                self.request_path(self.current_pose())
+                self.request_path(self.current_pose(min_stamp=self.phase_stamp))
             elif self.state == 'VALIDATING':
-                self.check_path()
+                if self.check_passed == len(self.check_positions) and not self.pending:
+                    self.set_state('READY_TO_PREPARE' if self.phase == 'approach' else 'READY_TO_EXECUTE')
             elif self.state == 'READY_TO_PREPARE' and self.inputs_ready(now):
                 self.prepare_gripper()
             elif self.state == 'READY_TO_EXECUTE' and self.inputs_ready(now):
@@ -363,10 +461,14 @@ class GraspMotion:
                 xyz, rotation = self.current_pose(min_stamp=self.done_stamp)
                 position_error = np.linalg.norm(xyz-self.target)
                 rotation_error = (self.target_rotation * rotation.inv()).magnitude()
+                angle_limit = self.restore_tolerance if self.phase == 'lift' else self.cfg['arrival_rotation_rad']
                 if (position_error <= self.cfg['arrival_position_m']
-                        and rotation_error <= self.cfg['arrival_rotation_rad']
+                        and rotation_error <= angle_limit
                         and np.max(np.abs(fb.joints-self.plan.positions[-1])) <= .02):
-                    self.finish(True, 'TCP reached the grasp pose and stopped')
+                    if self.phase == 'lift':
+                        self.finish(True, 'TCP lifted and restored to startup orientation')
+                    else:
+                        self.finish(True, 'TCP reached the grasp pose and stopped')
         except TransformException:
             # Wait for the next fresh TF, bounded by the current phase deadline.
             return

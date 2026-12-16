@@ -14,6 +14,28 @@ spec.loader.exec_module(module)
 QuinticTrajectory, plan_quintic = module.QuinticTrajectory, module.plan_quintic
 
 
+def test_brake_inherits_acceleration_stops_monotonically_and_respects_limits():
+    q = np.arange(6)*.1
+    v = np.array([.7, -.35, .1, 0., 0., 0.])
+    a = np.array([.2, .3, -.1, 0., 0., 0.])
+    goal = q + v
+    curve = module.plan_braking(q, v, a, goal, 1.5, 1.2, 2.4, .3)
+    assert .3 < curve.duration < 1.5
+    np.testing.assert_allclose(curve.sample(0.), (q, v, a))
+    pos, speed, acc = curve.sample(np.linspace(0., curve.duration, 501))
+    np.testing.assert_allclose(pos[-1], q + v*curve.duration/2 + a*curve.duration**2/12)
+    assert np.all(speed*v >= -1e-10)
+    assert np.all(np.abs(pos-q) <= np.abs(goal-q)+1e-10)
+    assert np.max(np.abs(speed)) <= 1.2 and np.max(np.abs(acc)) <= 2.4
+    assert np.all(speed[-1] == 0.) and np.all(acc[-1] == 0.)
+
+
+@pytest.mark.parametrize('remaining,goal,a', [(.1, .2, 0.), (1., .005, 0.), (1., .2, -1.5)])
+def test_brake_never_extends_segment_overshoots_or_reverses(remaining, goal, a):
+    assert module.plan_braking(np.zeros(6), np.full(6, .1), np.full(6, a), np.full(6, goal),
+                               remaining, 1.2, 2.4, .3) is None
+
+
 def test_endpoint_position_velocity_acceleration_and_terminal_hold():
     q0 = np.arange(6)*.1
     v0, a0 = np.full(6, .1), np.full(6, -.2)

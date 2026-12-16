@@ -8,6 +8,8 @@
   <license>TODO: License declaration</license>
 
   <depend>rclpy</depend>
+  <exec_depend>rcl_interfaces</exec_depend>
+  <depend>std_msgs</depend>
   <depend>sensor_msgs</depend>
   <exec_depend>sn_hand_detect</exec_depend> <!-- 共用两种深度模式的关键点采样几何 -->
   <depend>realsense2_camera_msgs</depend> <!-- 原始深度到彩色的标定外参 -->

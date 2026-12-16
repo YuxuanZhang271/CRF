@@ -8,6 +8,7 @@ import numpy as np
 
 _MAX_WAYPOINTS = 2_000
 _MAX_VALIDATION_STATES = 10_000
+_MAX_LOCAL_REFINEMENTS = 6
 
 
 def _joint_limit(value, name):
@@ -77,11 +78,10 @@ def _time_stretch(controls, intervals, velocity_limit, acceleration_limit):
     return np.maximum(1., np.maximum(speed_ratio, np.sqrt(acceleration_ratio)))
 
 
-def _initial_intervals(positions, velocity_limit, acceleration_limit, minimum):
+def _initial_intervals(distance, path_acceleration, minimum):
     # Use a single rest-to-rest quintic along normalized joint distance to seed
     # timing. This gives end segments extra time without slowing every interior
     # segment just because the Cartesian path has many closely spaced samples.
-    distance = np.max(np.abs(np.diff(positions, axis=0)) / velocity_limit, axis=1)
     total = float(np.sum(distance))
     fraction = np.cumsum(distance)[:-1] / total
     lower, upper = np.zeros_like(fraction), np.ones_like(fraction)
@@ -91,9 +91,29 @@ def _initial_intervals(positions, velocity_limit, acceleration_limit, minimum):
         lower = np.where(progress < fraction, middle, lower)
         upper = np.where(progress < fraction, upper, middle)
     normalized_times = np.r_[0., (lower + upper) / 2., 1.]
-    path_acceleration = float(np.min(acceleration_limit / velocity_limit))
     duration = max(1.875 * total, sqrt((10. / sqrt(3.)) * total / path_acceleration))
     return np.maximum(minimum, duration * np.diff(normalized_times))
+
+
+def _spread_slowdowns(distance, intervals, path_acceleration):
+    """Propagate each local speed cap forward and backward along the path."""
+    # Speeds refer to segment midpoints in velocity-normalized joint distance.
+    # v_next^2 <= v^2 + 2*a*ds. Reserve most acceleration for path curvature
+    # and the quintic interpolator; the actual six axes are checked separately.
+    centers = np.cumsum(distance) - .5 * distance
+    ramp = 2. * (path_acceleration / 8.) * centers
+    cap = (distance / intervals)**2
+    forward = np.minimum.accumulate(cap - ramp) + ramp
+    backward = np.minimum.accumulate((cap + ramp)[::-1])[::-1] - ramp
+    speed2 = np.minimum(forward, backward)
+    if np.any(speed2 <= 0.):
+        # Loss of precision for an almost duplicate waypoint.
+        return intervals
+    # Round off peaks without raising a speed cap or shortening a segment.
+    for _ in range(4):
+        average = .25 * (speed2[:-2] + 2. * speed2[1:-1] + speed2[2:])
+        speed2[1:-1] = np.minimum(speed2[1:-1], average)
+    return np.maximum(intervals, distance / np.sqrt(speed2))
 
 
 @dataclass(frozen=True)
@@ -122,20 +142,25 @@ class GraspTrajectory:
         if counts.sum() + 1 > _MAX_VALIDATION_STATES:
             raise ValueError('Grasp trajectory has too many collision validation states')
         samples = [self.positions[:1]]
+        weights_by_count = {}
         for controls, count in zip(self._controls, counts.astype(int)):
-            u = np.linspace(0., 1., count + 1)[1:]
-            weights = np.column_stack([comb(5, k) * u**k * (1. - u)**(5 - k) for k in range(6)])
-            samples.append(weights @ controls)
+            if count not in weights_by_count:
+                u = np.linspace(0., 1., count + 1)[1:]
+                weights_by_count[count] = np.column_stack([
+                    comb(5, k) * u**k * (1. - u)**(5 - k) for k in range(6)])
+            samples.append(weights_by_count[count] @ controls)
         return np.concatenate(samples)
 
 
-def plan_grasp_trajectory(positions, velocity_limit, acceleration_limit, *, min_segment_duration=.02):
+def plan_grasp_trajectory(positions, velocity_limit, acceleration_limit, *,
+                          min_segment_duration=.02, local_retiming=True):
     """Build C2 quintic segments through joint samples, with independently bounded axes.
 
     The first and last knots represent standstill. Interior knots share velocity
     and acceleration across their adjacent segments so the controller can pass
     through the approach waypoint without a stop. Position monotonicity on each
     axis keeps the spline within the corresponding two checked joint samples.
+    Disable local retiming to retain the original uniform timing for held tools.
     """
     q = np.asarray(positions, dtype=float)
     if (q.ndim != 2 or q.shape[1] != 6 or not 2 <= len(q) <= _MAX_WAYPOINTS
@@ -151,14 +176,29 @@ def plan_grasp_trajectory(positions, velocity_limit, acceleration_limit, *, min_
 
     try:
         with np.errstate(over='raise', divide='raise', invalid='raise'):
-            intervals = _initial_intervals(q, velocity_limit, acceleration_limit, min_segment_duration)
-            velocities, accelerations = _waypoint_derivatives(q, intervals)
-            controls = _control_points(q, velocities, accelerations, intervals)
-            stretch = _time_stretch(controls, intervals, velocity_limit, acceleration_limit)
-            scale = np.max(stretch) * 1.000001  # Allow for ROS nanosecond conversion.
-            times = np.r_[0., np.cumsum(intervals * scale)]
-            velocities /= scale
-            accelerations /= scale**2
+            distance = np.max(np.abs(np.diff(q, axis=0)) / velocity_limit, axis=1)
+            path_acceleration = np.min(acceleration_limit / velocity_limit)
+            intervals = _initial_intervals(distance, path_acceleration, min_segment_duration)
+            refinements = _MAX_LOCAL_REFINEMENTS if local_retiming else 0
+            best = None
+            # Pass zero is the original feasible plan. Each change in timing
+            # affects both neighbors, so rebuild and bound the entire spline.
+            for attempt in range(refinements + 1):
+                velocities, accelerations = _waypoint_derivatives(q, intervals)
+                controls = _control_points(q, velocities, accelerations, intervals)
+                stretch = _time_stretch(controls, intervals, velocity_limit, acceleration_limit)
+                # Uniform residual correction preserves the normalized controls
+                # used for collision sampling. Leave margin for ROS nanoseconds.
+                residual = np.max(stretch)
+                scale = residual * 1.000001
+                times = np.r_[0., np.cumsum(intervals * scale)]
+                if best is None or times[-1] < best.duration:
+                    best = GraspTrajectory(times, q, velocities / scale, accelerations / scale**2, controls)
+                if attempt == refinements or residual <= 1.:
+                    break
+                intervals = _spread_slowdowns(distance, intervals * stretch, path_acceleration)
+                if np.sum(intervals) >= best.duration:
+                    break  # Local refinements only increase individual intervals.
     except FloatingPointError as error:
         raise ValueError('Grasp trajectory retiming is not finite') from error
-    return GraspTrajectory(times, q, velocities, accelerations, controls)
+    return best

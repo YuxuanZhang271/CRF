@@ -47,6 +47,7 @@ from std_srvs.srv import Trigger
 from ur_dashboard_msgs import action
 from sensor_msgs.msg import JointState
 from sn_control.grasp_motion import GraspMotion
+from sn_control.stop import CommandIngress
 from sn_control.course_hand_tracking import CourseHandTracker  # 按课程 PBVS 位姿增量、逆运动学和关节位置目标递送
 
 # Global Variable -> RES:
@@ -210,7 +211,10 @@ class GripperCLIENT(Node):
                 "Message": f"{service_name} service unavailable",
             }
 
-        future = client.call_async(Trigger.Request())
+        with self.ingress.lock:
+            if self.ingress.blocked.is_set():
+                return {"Success": False, "Message": "Stop requested"}
+            future = client.call_async(Trigger.Request())
         deadline = time.monotonic() + timeout_sec
 
         while rclpy.ok() and not future.done():
@@ -307,6 +311,8 @@ class GraspClient(Node):
                 ),
             }
 
+        if self.stopping():
+            return {"Success": False, "Message": "Stop requested"}
         goal = DetectGraspTarget.Goal()
         goal.target = target
         goal.return_pose = return_pose
@@ -346,6 +352,9 @@ class GraspClient(Node):
 
         result_future = goal_handle.get_result_async()
         while rclpy.ok() and not result_future.done():
+            if self.stopping():
+                goal_handle.cancel_goal_async()
+                return {"Success": False, "Message": "Stop requested"}
             rclpy.spin_once(self, timeout_sec=0.1)
             if time.monotonic() >= deadline:
                 goal_handle.cancel_goal_async()
@@ -499,13 +508,13 @@ class RBT(Node):
         # 各工具固定世界坐标 Z（米）：在这里分别填入标定值。
         fixed_world_z_defaults = {
             "clip": 0.822,
-            "curved_grasper": 0.842,
+            "curved_grasper": 0.822,
             "forceps": 0.822,
             "gauze": 0.823,
-            "laparoscopic_scissors": 0.842,
-            "mayo_scissors": 0.843,
-            "needle_holder": 0.823,
-            "straight_grasper": 0.842,
+            "laparoscopic_scissors": 0.822,
+            "mayo_scissors": 0.816,
+            "needle_holder": 0.820,
+            "straight_grasper": 0.822,
         }
         self.fixed_world_z_parameters = {
             target: f"{target}_fixed_world_z"
@@ -593,20 +602,38 @@ class RBT(Node):
         self.grasp_motion = GraspMotion(self, self.delivery_tracker, self.grasp_motion_finished)
 
         self.held_tool = None
+        self.held_world_rotation = None
         self.arm_task = None
         self.arm_task_unknown = False
         self.pending_arm_grasp_pose = None
         self.arm_grasp_tf_deadline = None
         event_qos = QoSProfile(depth=16, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.arm_task_events = self.create_publisher(ArmCommandEvent, 'arm_task/event', event_qos)
-        self.arm_task_subscription = self.create_subscription(
-            ArmCommand, 'arm_task/command', self.arm_task_callback, 10
-        )
+        self.motion_uncertain = False
+        self.interrupted_id = None
+        self.ingress = CommandIngress(self)
+        self.GripperClient.ingress = self.ingress
+        self.GraspClient.stopping = self.stopping
+        self.grasp_started = self.create_publisher(String, '/arm_task/grasp_started', event_qos)
         self.arm_task_timer = self.create_timer(
             0.05, self.poll_arm_task, clock=Clock(clock_type=ClockType.STEADY_TIME)
         )
 
         self.get_logger().info(f'Node has been initialised. Operation mode: {self.operation_mode}')
+
+    def stopping(self):
+        return self.ingress.blocked.is_set()
+
+    def interrupt_workflow(self):
+        self.pending_delivery_angle = self.pending_arm_grasp_pose = None
+        self.active_grasp_target = None
+        self.delivery_requested = False
+        if self.grasp_motion.active:
+            self.grasp_motion.stop("Stop requested")
+        if self.delivery_tracker.active:
+            self.delivery_tracker.stop("CANCELED", "Stop requested")
+        if not (self.grasp_motion.active or self.delivery_tracker.active or self.EXECUTING):
+            self.clear_workflow("CANCELED", "STOP", "收到停止指令")
 
     def get_or_create_tool_record(self,tool_name):
         if tool_name not in self.tool_records:
@@ -743,6 +770,8 @@ class RBT(Node):
         return result
 
     def target_joint_position_callback(self, msg):
+        if self.stopping():
+            return
         if self.workflow_busy or self.delivery_tracker.active:
             self.get_logger().warning('Another workflow owns robot movement')
             return
@@ -766,6 +795,8 @@ class RBT(Node):
         self.get_logger().info(f'Callback movement executed! Result -> {RES["Message"]}')
 
     def target_pose_callback(self, msg):  # 定义 target_pose_callback 的处理入口
+        if self.stopping():
+            return
         if self.workflow_busy or self.delivery_tracker.active:
             self.get_logger().warning('Another workflow owns robot movement')
             return
@@ -789,18 +820,21 @@ class RBT(Node):
         self.get_logger().info(f'Callback movement executed! Result -> {RES["Message"]}')
 
     def reaching_command_callback(self, msg):
-        if not msg.trigger:
+        if self.stopping():
+            return
+        if not msg.trigger or self.active_grasp_target is None:
             return
         if self.arm_task is not None:
             return  # Network grasp uses the pose returned by its own detection goal.
-        if (self.grasp_motion.active or self.delivery_tracker.active
-                or (self.workflow_busy and self.active_grasp_target is None)):
+        if self.grasp_motion.active or self.delivery_tracker.active:
             self.get_logger().warning('Ignoring reaching command while another movement owns the robot')
             return
 
         self.start_grasp_motion(msg.target_pose)
 
     def start_grasp_motion(self, target_pose):
+        if self.stopping():
+            return
         self.workflow_busy = True
         self.pick_target = self.active_grasp_target
         self.active_grasp_target = None  # Consume exactly one detection for this request.
@@ -808,7 +842,6 @@ class RBT(Node):
         depth_parameter = self.fixed_world_z_parameters.get(self.pick_target)
         if self.get_parameter('use_fixed_grasp_depth').value and depth_parameter is not None:
             pose.pose.position.z = float(self.get_parameter(depth_parameter).value)
-        self.pick_pose = deepcopy(pose.pose)
         pick_offset = .1 if self.pick_target in self.gripper_servo_targets else .035
         pose.pose.position.z += pick_offset
         # Keep the original 50 mm pre-pick plane for ordinary/magnet tools.
@@ -820,6 +853,7 @@ class RBT(Node):
         result = self.GripperClient.reset()
         if result['Success']:
             self.held_tool = None
+            self.held_world_rotation = None
         if result['Success'] and self.pick_target in self.magnet_targets:
             # Confirm magnet activation before the blended motion, so the arm
             # can pass the clearance waypoint without stopping for a service.
@@ -827,6 +861,9 @@ class RBT(Node):
         return result
 
     def grasp_motion_finished(self, success, reason):
+        if self.stopping():
+            self.clear_workflow("CANCELED", "STOP", "抓取中断")
+            return
         if not success:
             self.get_logger().error('Grasp motion failed: ' + reason)
             if reason in ("Stop requested", "Robot cancellation requested"):
@@ -836,6 +873,15 @@ class RBT(Node):
             return
 
         self.get_logger().info(reason)
+        if self.grasp_motion.phase == 'lift':
+            self.held_world_rotation = self.grasp_motion.startup_rotation
+            if self.pending_delivery_angle is not None:
+                if not self.execute_delivery(self.pending_delivery_angle):
+                    self.clear_workflow()
+            else:
+                self.complete_grasp()
+            return
+
         if self.pick_target in self.gripper_servo_targets:
             result = self.GripperClient.gripper_servo()
         elif self.pick_target not in self.magnet_targets:
@@ -848,23 +894,14 @@ class RBT(Node):
             return
 
         self.held_tool = self.pick_target
-        if self.pending_delivery_angle is not None:
-            self.get_logger().info('Grasp succeeded; continuing with delivery')
-            if not self.execute_delivery(self.pending_delivery_angle):
-                self.clear_workflow()
+        self.held_world_rotation = None
+        if self.stopping():
+            self.clear_workflow("CANCELED", "STOP", "已中断，松爪结果见 STOP 回包")
             return
+        if not self.grasp_motion.start_lift():
+            self.clear_workflow("FAILED", "LIFT_FAILED", "夹持后未能启动竖直抬升")
 
-        if self.pick_target not in self.gripper_servo_targets:
-            pose = self.pick_pose
-            lift = Robpose()
-            lift.x, lift.y, lift.z = pose.position.x, pose.position.y, pose.position.z + .1
-            q = pose.orientation
-            lift.qx, lift.qy, lift.qz, lift.qw = q.x, q.y, q.z, q.w
-            result = self.RobMove_EXECUTE('LIN', .2, lift)
-            if not result['Success']:
-                self.get_logger().error('Lift failed: ' + result['Message'])
-                self.finish_motion_failure(result, "LIFT_FAILED")
-                return
+    def complete_grasp(self):
         self.get_logger().info('Standalone grasp workflow completed')
         self.clear_workflow(
             "SUCCEEDED", "OK", "抓取流程完成，执行器已确认",
@@ -872,6 +909,8 @@ class RBT(Node):
         )
 
     def placing_command_callback(self, msg):  # 校验工作流占用并启动或取消递送状态机
+        if self.stopping():
+            return
         if not msg.trigger:  # 明确的 false 启动标记用于请求取消当前递送
             if self.delivery_tracker.active:  # 递送仍占用工作流时，禁止重复启动或由其他回调插入运动
                 self.delivery_tracker.stop('CANCELED', 'Placing trigger cleared')  # 收到 trigger=false 时取消当前递送，而不直接释放工作流
@@ -886,72 +925,58 @@ class RBT(Node):
             return  # 结束本次回调或阶段处理，等待新的消息或下一控制周期
         self.workflow_busy = True  # 占用机械臂工作流，阻止其他任务并行启动
         self.delivery_requested = False  # 清除递送启动请求标记，避免后续误认为仍在等待自身命令
-        if not self.delivery_tracker.request_start(msg.target_pose):  # 无有效首帧时占用工作流静止等手，其他就绪检查失败才清理
+        if self.held_tool is not None and self.held_world_rotation is None:
+            self.clear_workflow("FAILED", "LIFT_FAILED", "尚未确认抬升和末端回正")
+            return
+        if not self.delivery_tracker.request_start(msg.target_pose, world_rotation=self.held_world_rotation):  # 无有效首帧时占用工作流静止等手，其他就绪检查失败才清理
             self.get_logger().error('Cannot start course PBVS delivery: check joint feedback, /compute_ik and position action readiness')  # 仅检查课程实机适配所需的反馈、逆解与位置执行接口
             self.clear_workflow()  # 启动无效或当前流程结束，清理抓取和递送状态
 
 
     def Move_EXECUTE(self, ACTION):
-
-        global RES
-        self.EXECUTING = "Move"
-        
-        T_start = time.time()
-
-        # Initialise RES:
-        RES["Success"] = False
-        RES["Message"] = "null"
-        RES["Unknown"] = False
-        RES["Canceled"] = False
-        RES["ExecTime"] = -1.0
-        
-        self.MoveClient.send_goal(ACTION)
-        self.wait_for_motion_result(self.MoveClient)
-
-        print('[CLIENT - robot.py]: Move ACTION EXECUTED -> Result: ' + RES["Message"])
-        print("")
-        
-        T_end = time.time()
-        T = round((T_end - T_start), 4)
-        RES["ExecTime"] = T
-
-        self.EXECUTING = ""
-        return(RES)
+        return self.run_motion("Move", self.MoveClient, ACTION)
 
     def RobMove_EXECUTE(self, TYPE, SPEED, POSE):
+        return self.run_motion("RobMove", self.RobMoveClient, TYPE, SPEED, POSE)
 
-        global RES
-        self.EXECUTING = "RobMove"
-        
-        T_start = time.time()
-
-        # Initialise RES:
-        RES["Success"] = False
-        RES["Message"] = "null"
-        RES["Unknown"] = False
-        RES["Canceled"] = False
-        RES["ExecTime"] = -1.0
-
-        self.RobMoveClient.send_goal(TYPE, SPEED, POSE)
-        self.wait_for_motion_result(self.RobMoveClient)
-
-        print('[CLIENT - robot.py]: RobMove ACTION EXECUTED -> Result: ' + RES["Message"])
-        print("")
-        
-        T_end = time.time()
-        T = round((T_end - T_start), 4)
-        RES["ExecTime"] = T
-
-        self.EXECUTING = ""
-        return(RES)
+    def run_motion(self, name, client, *args):
+        started = time.monotonic()
+        try:
+            # Serialize only the asynchronous submit with STOP, never the result wait.
+            with self.ingress.lock:
+                if self.stopping() or self.motion_uncertain:
+                    return dict(Success=False, Canceled=True, Message="Motion inhibited")
+                client.goal_handle = None
+                self.EXECUTING = name
+                RES.update(Success=False, Message="null", Unknown=False, Canceled=False)
+                client.send_goal(*args)
+            self.wait_for_motion_result(client)
+        except Exception as error:
+            self.motion_uncertain = True
+            RES.update(Success=False, Unknown=True, Message=str(error))
+        finally:
+            self.EXECUTING = ""
+        RES["ExecTime"] = round(time.monotonic() - started, 4)
+        return RES.copy()
 
     def wait_for_motion_result(self, client):
+        retry = 0.
         while rclpy.ok() and RES["Message"] == "null":
-            rclpy.spin_once(client, timeout_sec=0.1)
-            if (self.arm_task is not None and RES["Message"] == "null"
-                    and not client._action_client.server_is_ready()):
+            rclpy.spin_once(client, timeout_sec=0.02)
+            if self.stopping() and client.goal_handle is not None and time.monotonic() >= retry:
+                # Also cancel a goal whose acceptance arrived after STOP.
+                retry = time.monotonic() + .2
+                try:
+                    client.goal_handle.cancel_goal_async()
+                except Exception as error:
+                    self.get_logger().warning(f"Cancel failed: {error}")
+            if (self.arm_task is not None or self.stopping()) and RES["Message"] == "null" and not client._action_client.server_is_ready():
                 RES.update(Success=False, Unknown=True, Message="运动 Action 服务连接丢失")
-    
+        if RES.get("Unknown"):
+            self.motion_uncertain = True
+        if self.stopping():
+            RES.update(Success=False, Canceled=True, Message="Stop requested")
+
     def CANCEL(self):  # 将异步运动交给各自的状态机取消
         if self.grasp_motion.active:
             self.grasp_motion.stop('Robot cancellation requested')
@@ -973,7 +998,7 @@ class RBT(Node):
         except AttributeError:
             pass
         
-        print('[CLIENT - robot.py]: MOVEMENT CANCEL REQUEST. Robot stopped.')
+        print('[CLIENT - robot.py]: Cancellation requested. Awaiting confirmation.')
         print("")
 
     def joint_state_callback(self, msg):
@@ -1001,6 +1026,7 @@ class RBT(Node):
 
         self.workflow_busy=True
         self.active_grasp_target=target
+        self.grasp_started.publish(String(data=self.arm_task.request_id if self.arm_task else ''))
 
         if deliver_after_grasp:
             self.pending_delivery_angle=float(delivery_angle)
@@ -1024,6 +1050,9 @@ class RBT(Node):
         self.get_logger().info(
             f"Grasp detection completed for {target}"
         )
+        if self.stopping():
+            self.interrupt_workflow()
+            return False
         if self.arm_task is not None:
             self.pending_arm_grasp_pose = grasp_result["Pose"]
             self.arm_grasp_tf_deadline = time.monotonic() + 1.0
@@ -1031,7 +1060,7 @@ class RBT(Node):
 
     def execute_delivery(self, voice_angle):
         self.get_logger().info(f'收到语音指令，机械臂执行递送 angle: {voice_angle}')
-        if self.delivery_tracker.cfg['use_start_pose']:
+        if self.delivery_tracker.cfg['use_start_pose'] or self.held_tool is not None:
             self.get_logger().info('Delivery preparation uses delivery_start_pose_deg and the continuous tracking controller')  # 固定 start_pose 模式不先阻塞执行旧的转腕/收臂动作
             return self.request_tracking_delivery()  # 手已可见则直接追踪，否则途中找手并平滑交接
         
@@ -1068,6 +1097,8 @@ class RBT(Node):
 
     def request_tracking_delivery(self):
         """共用异步递送触发入口，不在这里执行会阻塞视觉交接的运动。"""
+        if self.stopping():
+            return False
         self.delivery_requested = True  # 标记正在等待本次工作流自己的递送启动命令
         placing_result = self.PlacingClient.call()  # 保存启动递送服务返回结果，通过call得到当前值
         if not placing_result["Success"]:  # 当不满足Success时执行下方分支
@@ -1091,25 +1122,42 @@ class RBT(Node):
         ))
 
     def arm_task_callback(self, request):
+        if self.stopping():
+            self.publish_arm_task_event(request, "CANCELED", "STOP", "停止中")
+            return
         if self.workflow_busy or self.arm_task is not None or self.grasp_motion.active or self.delivery_tracker.active:
             self.publish_arm_task_event(request, "REJECTED", "BUSY", "机械臂正在执行其他任务")
             return
-        if request.action not in {"move_to_startup_pose", "grasp", "deliver"}:
+        grasp = request.action in {"grasp", "grasp_or_reuse"}
+        if not grasp and request.action not in {"move_to_startup_pose", "deliver"}:
             self.publish_arm_task_event(request, "REJECTED", "UNSUPPORTED_ACTION", "本机不支持该动作")
             return
-        if request.action == "grasp" and request.target not in self.supported_targets:
+        if (grasp or (request.action == "deliver" and request.target)) and request.target not in self.supported_targets:
             self.publish_arm_task_event(request, "REJECTED", "UNSUPPORTED_TARGET", "工具标识无效")
             return
-        if request.action != "grasp" and request.target:
+        if request.action == "move_to_startup_pose" and request.target:
             self.publish_arm_task_event(request, "REJECTED", "INVALID_PARAMS", "该动作要求 target=null")
             return
-        if request.action == "deliver" and self.held_tool is None and self.operation_mode == 'release':
-            self.publish_arm_task_event(request, "REJECTED", "PRECONDITION_FAILED", "本机没有已知的持械记录")
+        if request.action == "deliver":
+            # A combined request must still match when delivery actually starts,
+            # even in test mode. Plain delivery uses whatever the arm holds.
+            if self.held_tool is None and (request.target or self.operation_mode == 'release'):
+                self.publish_arm_task_event(request, "REJECTED", "PRECONDITION_FAILED", "本机没有已知的持械记录")
+                return
+            if request.target and request.target != self.held_tool:
+                self.publish_arm_task_event(request, "REJECTED", "PRECONDITION_FAILED",
+                                            "当前持械与递送目标不符", {"heldTarget": self.held_tool})
+                return
+        reuse = request.action == "grasp_or_reuse" and self.held_tool == request.target
+        if (reuse or request.action == "deliver") and self.held_tool is not None and self.held_world_rotation is None:
+            self.publish_arm_task_event(request, "REJECTED", "NOT_READY", "尚未确认抬升和末端回正")
             return
-        if request.action == "grasp" and self.held_tool is not None:
-            self.publish_arm_task_event(request, "REJECTED", "PRECONDITION_FAILED", "本机已有持械记录")
+        if grasp and self.held_tool is not None and not reuse:
+            message = "当前持械与目标不符" if self.held_tool != request.target else "本机已有持械记录"
+            self.publish_arm_task_event(request, "REJECTED", "PRECONDITION_FAILED", message,
+                                        {"heldTarget": self.held_tool})
             return
-        if not self.delivery_tracker.actual_stopped(time.monotonic()):
+        if self.motion_uncertain or not self.delivery_tracker.actual_stopped(time.monotonic()):
             self.publish_arm_task_event(request, "REJECTED", "NOT_READY", "本机关节反馈未确认停稳")
             return
         if time.time_ns() // 1_000_000 >= request.expires_at_ms:
@@ -1120,11 +1168,15 @@ class RBT(Node):
         try:
             if request.action == "deliver":
                 self.workflow_busy = True
-                if not self.delivery_tracker.request_start(release_tool=self.held_tool is not None):
+                if not self.delivery_tracker.request_start(
+                        release_tool=self.held_tool is not None, world_rotation=self.held_world_rotation):
                     self.clear_workflow("REJECTED", "NOT_READY", "本机视觉递送未就绪")
                     return
             self.publish_arm_task_event(request, "ACCEPTED", "OK", "已受理")
-            if request.action == "grasp":
+            if reuse:
+                self.clear_workflow("SUCCEEDED", "OK", "已持有目标器械，跳过抓取",
+                                    {"target": self.held_tool, "gripConfirmation": "HELD_RECORD"})
+            elif grasp:
                 self.start_grasp(request.target)
             elif request.action == "move_to_startup_pose":
                 self.workflow_busy = True
@@ -1138,6 +1190,9 @@ class RBT(Node):
             self.mark_arm_task_unknown(str(error))
 
     def poll_arm_task(self):
+        if self.stopping():
+            self.ingress.poll()
+            return
         if self.arm_task is None:
             return
         if self.grasp_motion.state == "FAULT" or self.delivery_tracker.state == "FAULT":
@@ -1168,6 +1223,7 @@ class RBT(Node):
         outcome, message = self.delivery_tracker.stop_outcome
         if outcome == "SUCCEEDED":
             self.held_tool = None
+            self.held_world_rotation = None
             self.clear_workflow("SUCCEEDED", "OK", message, {"outcome": "RELEASED"})
         elif outcome == "ARRIVED":
             result = "ARRIVED_HOLDING" if self.delivery_tracker.release_tool else "ARRIVED_NO_RELEASE"
@@ -1193,6 +1249,9 @@ class RBT(Node):
 
     def clear_workflow(self, state="FAILED", code="CONTROL_FAILED", message="控制流程结束", result=None):
         task = self.arm_task
+        if task is not None and self.stopping():
+            self.interrupted_id = task.request_id
+            state, code, message, result = "CANCELED", "STOP", "已中断，停稳结果见 STOP 回包", None
         self.arm_task = None
         self.arm_task_unknown = False
         self.pending_arm_grasp_pose = None
@@ -1217,6 +1276,8 @@ class RBT(Node):
 
 
     def arm_command_callback(self, msg):
+        if getattr(self, "ingress", None) and self.stopping():
+            return
         command=self.parse_semantic_command(msg.voice_words)
         if command is None:
             self.get_logger().warn("command is None, please check the command type...")
@@ -1267,11 +1328,18 @@ def main(args=None):
     rclpy.init(args=args)
     client = RBT()
     
-    rclpy.spin(client)
-
-    # Destroy the node explicitly
-    client.destroy_node()
-    rclpy.shutdown()
+    client.ingress.thread.start()
+    # Blocking service/action clients use the global executor in spin_once.
+    executor = rclpy.executors.SingleThreadedExecutor()
+    try:
+        rclpy.spin(client, executor=executor)
+    except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
+        pass
+    finally:
+        client.ingress.close()
+        executor.shutdown()
+        client.destroy_node()
+        rclpy.try_shutdown()
 
 if __name__ == '__main__':
     main()

@@ -125,6 +125,38 @@ def plan_quintic(q0, v0, a0, q_goal, velocity_limit, acceleration_limit, min_dur
     raise ValueError('No bounded quintic trajectory satisfies the requested endpoint derivatives and limits')
 
 
+def plan_braking(q0, v0, a0, goal, remaining, velocity_limit, acceleration_limit, min_duration):
+    """Shorten a running segment without reversing a joint or exceeding its remaining travel.
+
+    Integrate the cubic Hermite velocity from (v0, a0) to (0, 0). Its
+    displacement fixes the endpoint of the controller's quintic. If the
+    current finite segment is already the better stop, keep it unchanged.
+    """
+    q0, v0, a0, goal = (_vector(x, name) for name, x in
+                        (('q0', q0), ('v0', v0), ('a0', a0), ('goal', goal)))
+    v_max = _limits(velocity_limit, 'velocity_limit')
+    a_max = _limits(acceleration_limit, 'acceleration_limit')
+    if not math.isfinite(remaining) or not math.isfinite(min_duration) or min_duration <= 0:
+        raise ValueError('Invalid braking duration')
+    duration = float(min_duration)
+    for _ in range(24):
+        if duration >= remaining:
+            break
+        # v(u) = (1-u)^2 [v0 + (2*v0 + a0*T)*u]. Check both ends
+        # of the linear factor, so the velocity cannot change sign.
+        displacement = .5*v0*duration + a0*duration**2/12.
+        if (np.any(v0*(3*v0 + a0*duration) < -1e-12)
+                or np.any(displacement*(goal-q0) < -1e-12)
+                or np.any(np.abs(displacement) > np.abs(goal-q0) + 1e-9)):
+            break
+        curve = QuinticTrajectory(q0, v0, a0, q0+displacement, duration)
+        peak_v, peak_a = curve.peak_derivatives()
+        if np.all(peak_v <= v_max*(1+1e-10)) and np.all(peak_a <= a_max*(1+1e-10)):
+            return curve
+        duration *= 1.15
+    return None
+
+
 def quintic_trajectory(q0, v0, a0, q_goal, velocity_limit, acceleration_limit,
                        min_duration, sample_rate):
     """兼容普通数组调用：返回 times、positions、velocities、accelerations。"""

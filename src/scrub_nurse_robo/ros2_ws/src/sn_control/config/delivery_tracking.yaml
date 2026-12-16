@@ -1,8 +1,43 @@
+/grasp_pose_detect:
+  ros__parameters:
+    yolo_confidence_threshold: 0.01 # 抓取与器械识别上报共用的检测框置信度阈值，范围 0.0 到 1.0
+
+    # 抓取关键点最低置信度，范围 0.0 到 1.0。纱布按检测框抓取，不检查关键点。
+    keypoint_confidence_threshold: 0.2 # 默认值，适用于镊子和梅奥剪
+    clip_keypoint_confidence_threshold: 0.01 # 手术夹
+    curved_grasper_keypoint_confidence_threshold: 0.01 # 弯抓钳
+    straight_grasper_keypoint_confidence_threshold: 0.01 # 直抓钳
+    laparoscopic_scissors_keypoint_confidence_threshold: 0.01 # 腹腔镜剪
+    needle_holder_keypoint_confidence_threshold: 0.01 # 持针器
+
+/hand_pose_detect_node:
+  ros__parameters:
+    # 手部视觉，修改后重启 full_system。显式启动参数优先。
+    hand_backend: rtmpose_m # mediapipe 或 rtmpose_m
+    hand_inference_device: gpu # gpu 或 cpu
+    inference_max_width: 640 # 推理输入最大宽度（像素），深度定位仍使用原图
+    partial_hand_enabled: true # 允许部分手部可见时估计掌心
+
+    # RTMPose-M 检测与分类，低于阈值的候选会被过滤
+    rtmpose_min_detection_score: 0.20 # RTMDet 手部检测框最低分数，范围 0.0 到 1.0
+    rtmpose_min_presence_score: 0.40 # 手部存在最低置信度，范围 0.0 到 1.0
+    rtmpose_min_handedness_score: 0.50 # 左右手分类最低置信度，范围 0.5 到 1.0，平分时丢弃
+
+    # RTMPose-M 只用画面内的有效深度
+    rtmpose_min_keypoint_score: 0.15 # 参与深度采样的最低关键点分数
+    rtmpose_min_depth_points: 3 # 部分定位至少需要的不同实测点数，范围 3 到 21
+    rtmpose_depth_tolerance_m: 0.045 # 部分定位深度与中值的最大偏差，单位米
+
+    # MediaPipe 三维掌心补全
+    partial_hand_max_fit_error_m: 0.015 # 最大配准残差，单位米
+    partial_hand_reference_timeout_sec: 0.5 # 短时回退参考的最长保留时间，单位秒
+
 /**: # 当前加载本配置的 ROS 节点
   ros__parameters: # 按 visual_servo_course-main 的 PBVS 方法控制手部追踪
     use_fixed_grasp_depth: true # 器具抓取高度：true 使用各器具固定 world Z；false 使用深度相机解算的 world Z，接近与抬升偏移不变
-    grasp_joint_velocity_rad_s: 0.5 # 平滑抓取六轴速度预算，规划使用 80%
-    grasp_joint_acceleration_rad_s2: 1.0 # 平滑抓取六轴加速度预算，规划使用 80%
+    grasp_joint_velocity_rad_s: 1.5 # 平滑抓取六轴速度预算，规划使用 80%
+    grasp_joint_acceleration_rad_s2: 3.0 # 平滑抓取六轴加速度预算，规划使用 80%
+    grasp_lift_m: 0.065 # 沿 world +Z 抬升 6.5 cm，同时恢复抓取前初始 TCP 朝向
     grasp_cartesian_step_m: 0.005 # MoveIt 笛卡尔路径采样步长
     grasp_blend_m: 0.01 # 在预抓取平面上方圆滑过渡到垂直下探
     grasp_arrival_position_m: 0.005 # 执行完成后，夹爪动作前核对的实际 TCP 位置误差
@@ -10,9 +45,21 @@
     release_after_delivery: true # 保持原有自动张爪选项；仅到位、手部稳定且实际停稳后执行
     delivery_frame: world # 手部和真实 TCP 使用的公共坐标系
     delivery_tcp_frame: tcp # 使用当前实机 URDF 的末端帧，不采用课程 MuJoCo 几何
-    delivery_offset: [0.1, 0.0, 0.1] # 保留原递送偏移：TCP 相对手掌的世界坐标位移，单位米
-    delivery_keep_vertical_down: true # true：TCP +Z 保持朝向 world -Z（夹爪垂直向下）；false：沿用实测朝向；修改后重启节点
-    delivery_use_start_pose: true # 开始递送时没看到有效手，先以连续五次轨迹移动到预设关节位置；途中见手直接转入原 tracking
+    delivery_offset: [0.1, 0.0, 0.15] # 保留原递送偏移：TCP 相对手掌的世界坐标位移，单位米
+    delivery_final_offset: [0.0, 0.0, 0.03] # 手稳定后锁定的 TCP 目标，world 系手心正上方 3 cm
+    delivery_final_position_tolerance_m: 0.005 # 最终实测 TCP 位置容差，单位米
+    delivery_final_max_distance_m: 0.30 # 最后一段直线位移上限，超出则不执行
+    delivery_final_speed_m_s: 0.06 # 用于计算末段最短时长的平均速度上限
+    delivery_final_timeout_sec: 5.0 # 锁定手心后规划、移动及确认到位的总时限
+    delivery_brake_min_duration_sec: 0.3 # 丢手时新减速段的最短虚拟时长，不影响主动 STOP
+    delivery_keep_vertical_down: true # 空手跟踪时 TCP +Z 朝 world -Z。持械时优先保持抓取前初始 TCP 朝向
+    delivery_use_start_pose: true # 首帧等待结束仍未见手时，向预设关节位置找手
+    delivery_first_hand_wait_sec: 0.2 # 递送启动后等新手部定位的最长时间，见手即跟随
+    delivery_start_pose_speed_scale: 0.65 # 仅找手段，速度上限乘此系数，加速度上限乘系数平方
+    delivery_tracking_ramp_sec: 0.8 # 首次跟随起步的虚拟时长
+    delivery_resume_ramp_sec: 0.1 # 丢手减速后恢复跟随的虚拟时长
+    delivery_hand_filter_tau_sec: 0.10 # 手心小幅抖动的低通滤波时间常数
+    delivery_hand_filter_scale_m: 0.03 # 偏离滤波位置越多，跟随响应越快
     delivery_start_pose_deg: [-180.0, -95.0, 96.0, -95.0, -90.0, 0.0] # 递送找手起始位置，单位度；依次为肩转、肩抬、肘、腕一、腕二、腕三
     delivery_start_pose_tolerance_rad: 0.02 # 起始关节位置到位容差，约一点一五度；到位且停稳后静止等手，不会张爪
     delivery_control_rate_hz: 50.0 # 状态和反馈检查频率，运动中也检查丢手及停止请求
@@ -32,11 +79,14 @@
     delivery_joint_velocity_rad_s: 1.5 # 关节速度预算，单位弧度每秒；轨迹规划使用百分之八十，为反馈和通信延迟留余量
     delivery_joint_acceleration_rad_s2: 3.0 # 关节加速度预算，单位弧度每二次方秒；同样保留百分之二十余量
     delivery_trajectory_rate_hz: 50.0 # 兼容旧 LSPB 配置保留，新执行由控制器插值，不再按此频率发送轨迹采样点
-    delivery_pose_timeout_sec: 1.5 # 手部测量与实际反馈时效，超时暂停，不继续追旧目标
+    delivery_pose_timeout_sec: 3.0 # 手部测量与实际反馈时效，超时暂停，不继续追旧目标
     delivery_start_hand_wait_sec: 5.0 # 启动就绪等待期限，以及到达 start_pose 后静止等手的期限；不包括初始移动的执行时间
-    delivery_hand_missing_frames: 5 # 连续无效检测达到此帧数才暂停
-    delivery_hand_lost_timeout_sec: 3.0 # 丢手暂停后允许恢复的时间，单位秒；没有跟踪总时限
-    delivery_hand_stable_hold_sec: 3.0 # 保留原手部稳定持续时间，单位秒
+    delivery_slowdown_frames: 2 # 连续漏检时提前减速，尚未停稳也可接回
+    delivery_slowdown_timeout_sec: 0.20 # 手部定位断流时提前减速，不追旧位置
+    delivery_resume_samples: 2 # 恢复前连续有效的新手部定位帧数
+    delivery_hand_missing_frames: 8 # 持续漏检后必须停稳再恢复
+    delivery_hand_lost_timeout_sec: 5.0 # 丢手暂停后允许恢复的时间，单位秒；没有跟踪总时限
+    delivery_hand_stable_hold_sec: 1.0 # 保留原手部稳定持续时间，单位秒
     delivery_hand_stable_radius_m: 0.02 # 保留原手部稳定窗口半径，单位米
     delivery_release_min_samples: 4 # 释放前的最少独立有效手部样本数
     delivery_stopped_velocity_rad_s: 0.02 # 仅启动、丢手恢复和最终释放等阶段确认实际停稳，正常追踪不再逐段等待停稳

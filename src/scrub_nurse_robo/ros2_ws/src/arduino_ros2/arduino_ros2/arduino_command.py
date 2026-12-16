@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 
 import time
+import json
+from rclpy.qos import DurabilityPolicy, QoSProfile
 from threading import Lock
 
 import serial
@@ -77,6 +79,8 @@ class ArduinoCommand(Node):
             10,
             callback_group=self.callback_group,
         )
+        self.state_pub = self.create_publisher(
+            String, '/gripper/state', QoSProfile(depth=10, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         # init the gripper to reset state
 
         success, message = self.execute_named_command("RESET")
@@ -133,12 +137,21 @@ class ArduinoCommand(Node):
         command_byte, started_response, done_response, timeout_sec = (
             self.COMMANDS[command_name]
         )
-        return self.execute_gripper_command(
-            command_byte=command_byte,
-            started_response=started_response,
-            expected_response=done_response,
-            timeout_sec=timeout_sec,
-        )
+        if not self.command_lock.acquire(blocking=False):
+            return False, "Gripper is busy"
+        try:
+            self.report(command_name, "EXECUTING")
+            ok, message = self.execute_gripper_command(
+                command_byte, started_response, done_response, timeout_sec)
+            self.report(command_name, "ACTUATOR_ACK" if ok else "FAILED", message if ok else None)
+            return ok, message
+        finally:
+            self.command_lock.release()
+
+    def report(self, command, state, ack=None):
+        t = self.get_clock().now().to_msg()
+        self.state_pub.publish(String(data=json.dumps(dict(
+            command=command, state=state, ack=ack, stamp=dict(sec=t.sec, nanosec=t.nanosec)))))
 
     def execute_gripper_command(
         self,
@@ -147,9 +160,6 @@ class ArduinoCommand(Node):
         expected_response,
         timeout_sec,
     ):
-        if not self.command_lock.acquire(blocking=False):
-            return False, "Gripper is busy"
-
         try:
             if not self.arduino_data.is_open:
                 return False, "Arduino serial port is closed"
@@ -210,9 +220,6 @@ class ArduinoCommand(Node):
             return False, (
                 f"Serial communication failed: {error}"
             )
-
-        finally:
-            self.command_lock.release()
 
     def grasp_callback(self, request, response):
         success, message = self.execute_named_command("GRASP")
