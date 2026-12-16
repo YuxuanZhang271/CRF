@@ -9,15 +9,18 @@ import json
 import logging
 import math
 import queue
+import re
 import threading
 import time
 import uuid
 import wave
+from collections import Counter
 from dataclasses import asdict, is_dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
 from utilities.runtime.events import record_event
+from utilities.recording.mqtt import RecordingTelemetry
 
 
 RECORDINGS_DIR = Path(__file__).resolve().parents[3] / 'recordings'
@@ -25,7 +28,7 @@ SEGMENT_SECONDS = 300
 STATE_HZ = 20
 QUEUE_ITEMS = 4096
 QUEUE_BYTES = 32 * 1024 * 1024
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 # Runtime settings retained with every segment and whenever they change.
 CONFIG_FIELDS = (
@@ -49,21 +52,36 @@ COMMAND_NAMES = {
     '/api/cmd/clean_lens': 'CLEAN LENS',
     '/api/cmd/freedrive': 'FREEDRIVE', '/api/camera/undistort': 'CAMERA CORRECTION',
     '/api/task': 'TASK', '/api/task/complete': 'TASK COMPLETE',
+    '/api/scrub-nurse/task': 'SCRUB NURSE', '/api/llm/listen': 'LISTEN',
+    '/api/llm/microphones': 'MICROPHONES',
 }
 
 
-def json_value(value):
+_PRIVATE_FIELD = re.compile(
+    r'(?:password|passwd|secret|authorization|signature|api[_-]?key|private[_-]?key|'
+    r'stream[_-]?key|credentials?|token|cookie)$', re.I)
+
+
+def _stream_key(kind, data):
+    stream = data if kind == 'scrub_frame' else data.get('data', {})
+    return f"{data.get('transport', 'WebSocket')}/{stream.get('stream', 'unknown')}"
+
+
+def json_value(value, depth=0):
     """Produce strict JSON, including dataclasses and numpy scalar/array values."""
+    if depth > 64:
+        return '[nesting limit]'
     if is_dataclass(value):
-        return json_value(asdict(value))
+        return json_value(asdict(value), depth + 1)
     if isinstance(value, dict):
-        return {str(k): json_value(v) for k, v in value.items()}
+        return {str(k): '[redacted]' if _PRIVATE_FIELD.search(str(k)) else json_value(v, depth + 1)
+                for k, v in value.items()}
     if isinstance(value, (list, tuple)):
-        return [json_value(v) for v in value]
+        return [json_value(v, depth + 1) for v in value]
     if isinstance(value, Path):
         return str(value)
     if hasattr(value, 'tolist'):
-        return json_value(value.tolist())
+        return json_value(value.tolist(), depth + 1)
     if isinstance(value, float) and not math.isfinite(value):
         return None
     return value
@@ -80,15 +98,24 @@ def app_state(server):
     return state
 
 
-def scrub_readings(scrub, receiver=None):
+def scrub_readings(scrub, receiver=None, *, initial=False):
     """Keep replay readings without repeating raw instrument detections at 20 Hz."""
-    if scrub is None:
+    if scrub is None and receiver is None:
         return None
-    snapshot = scrub.snapshot()
+    snapshot = scrub.snapshot() if scrub is not None else {}
     if receiver is not None:
         snapshot = {**snapshot, **receiver.snapshot()}
     readings = {key: snapshot.get(key) for key in
-                ('connection', 'heartbeat_age_s', 'event_gaps', 'task', 'stop')}
+                ('connection', 'reason', 'broker_connected', 'heartbeat_age_s', 'event_gaps',
+                 'revision', 'busy', 'task_busy', 'task', 'stop', 'channels', 'endpoint',
+                 'errors', 'imageStats', 'frames')}
+    if isinstance(getattr(scrub, 'generation', None), int):
+        readings['mqtt_generation'] = scrub.generation
+    if isinstance(getattr(receiver, 'generations', None), dict):
+        readings['socket_generations'] = receiver.generations.copy()
+    if initial:
+        # Calibration and event-driven observations may predate RECORD and never repeat.
+        readings['cached_at_start'] = snapshot.get('telemetry', {})
     streams = {
         'robot.state': ('status', 'positionRad', 'velocityRadS'),
         'robot.gripper': ('command', 'state'),
@@ -96,10 +123,11 @@ def scrub_readings(scrub, receiver=None):
         'perception.hand': ('visible', 'phase'),
     }
     readings['telemetry'] = {
-        name: {'age_s': sample['age_s'], 'stale': sample['stale'],
+        name: {'age_s': sample['age_s'], 'stale': sample['stale'], 'gaps': sample.get('gaps'),
+               'sequenceId': sample.get('sequenceId'),
                'simulated': sample.get('data', {}).get('source', {}).get('kind') == 'simulator',
-               'body': {key: sample['body'].get(key) for key in streams[name]}}
-        for name, sample in snapshot.get('telemetry', {}).items() if name in streams
+               'body': {key: sample['body'].get(key) for key in streams.get(name, ())}}
+        for name, sample in snapshot.get('telemetry', {}).items()
     }
     return readings
 
@@ -129,7 +157,7 @@ class Status:
                     constants[key] = value
             self.defaults[name] = constants
 
-    def snapshot(self):
+    def snapshot(self, *, initial=False):
         try:
             state = app_state(self.server)
         except TimeoutError as error:
@@ -154,7 +182,8 @@ class Status:
                              'models': voice.pop('models')}
         monitor = getattr(self.server, 'performance', None)
         return {'config': config, 'robot': state, 'camera': camera,
-                'scrub_nurse': scrub_readings(getattr(self.server, 'scrub', None), getattr(self.server, 'streams', None)),
+                'scrub_nurse': scrub_readings(getattr(self.server, 'scrub', None),
+                                             getattr(self.server, 'streams', None), initial=initial),
                 'llm': voice, 'performance': monitor.snapshot() if monitor else None}
 
 
@@ -179,8 +208,10 @@ class Recorder:
     """
 
     def __init__(self, source, directory=RECORDINGS_DIR, *, segment_seconds=SEGMENT_SECONDS,
-                 state_hz=STATE_HZ, queue_items=QUEUE_ITEMS, queue_bytes=QUEUE_BYTES):
+                 state_hz=STATE_HZ, queue_items=QUEUE_ITEMS, queue_bytes=QUEUE_BYTES, mqtt_source=None):
         self.source = source
+        self._mqtt_source = mqtt_source
+        self._mqtt_worker = None
         self.directory = Path(directory)
         self.segment_seconds = segment_seconds
         self.state_period = 1 / state_hz
@@ -211,12 +242,12 @@ class Recorder:
 
     def start(self):
         with self._lifecycle:
-            if ((self._worker is not None and self._worker.is_alive()) or
-                    (self._sampler is not None and self._sampler.is_alive())):
+            if any(t is not None and t.is_alive() for t in (self._worker, self._sampler, self._mqtt_worker)):
                 if self.status()['active']:
                     return self.status()
                 raise RuntimeError('The previous recording is still closing.')
-            snapshot = json_value(self.source.snapshot())
+            snapshot = json_value(self.source.snapshot(initial=True) if isinstance(self.source, Status)
+                                  else self.source.snapshot())
             now = datetime.now(timezone.utc)
             session = self.directory / (now.strftime('%Y%m%dT%H%M%S_%fZ_') + uuid.uuid4().hex[:8])
             try:
@@ -237,6 +268,11 @@ class Recorder:
             self._audio = None
             self._audio_file = None
             self._sequence = 0
+            self._counts = Counter()
+            self._streams = {}
+            self._missing = Counter()
+            self._rejected = Counter()
+            self._stream_drops = Counter()
             self._performance_key = None
             self._queue = queue.Queue(self.queue_items)
             self._pending_bytes = 0
@@ -262,6 +298,11 @@ class Recorder:
             self._sampler = threading.Thread(target=self._sample_loop, name='recording-status')
             self._worker.start()
             self._sampler.start()
+            if self._mqtt_source is not None:
+                self._mqtt_worker = threading.Thread(
+                    target=RecordingTelemetry(self).run, args=(self._mqtt_source, self._closing),
+                    name='recording-mqtt')
+                self._mqtt_worker.start()
             return self.status()
 
     def stop(self):
@@ -271,6 +312,10 @@ class Recorder:
                     self._stopped_elapsed = time.monotonic() - self._origin
                 self._active = False
             self._closing.set()
+            if self._mqtt_worker is not None:
+                self._mqtt_worker.join(timeout=1.)
+                if self._mqtt_worker.is_alive():
+                    raise RuntimeError('Recording telemetry is still closing.')
             if self._sampler is not None:
                 self._sampler.join(timeout=1.)
                 if self._sampler.is_alive():
@@ -292,12 +337,16 @@ class Recorder:
             if not self._active:
                 return
             # Reserve room for commands/logs when camera throughput saturates disk.
-            bulk = jpeg is not None or media is not None or kind == 'scrub_data'
+            bulk = jpeg is not None or media is not None or kind in ('scrub_data', 'mqtt_data', 'transport_rejected')
+            if kind in ('scrub_data', 'mqtt_data', 'mqtt'):
+                size += data.get('wire_bytes', 0)
             byte_limit = self.queue_bytes * 3 // 4 if bulk else self.queue_bytes
             item_limit = (self.queue_items - min(128, self.queue_items // 4)
                           if bulk else self.queue_items)
             if self._pending_bytes + size > byte_limit or self._queue.qsize() >= item_limit:
                 self._dropped[kind] = self._dropped.get(kind, 0) + 1
+                if kind in ('scrub_frame', 'scrub_data', 'mqtt_data'):
+                    self._stream_drops[_stream_key(kind, data)] += 1
                 return
             self._pending_bytes += size
             self._queue.put_nowait((time.monotonic(), kind, data, jpeg, raw_jpeg, pcm, media, size))
@@ -316,7 +365,7 @@ class Recorder:
         self._segment = index
         self._segment_dir = self._session / f'{index:05d}'
         self._segment_dir.mkdir()
-        self._file = (self._segment_dir / 'events.jsonl').open('w', encoding='utf-8')
+        self._file = (self._segment_dir / 'events.jsonl').open('w', encoding='utf-8', errors='backslashreplace')
         self._write('segment_start', {
             'schema_version': SCHEMA_VERSION, 'segment': index, 'config': self._config,
             'session_origin_unix_s': self._origin_unix,
@@ -332,6 +381,26 @@ class Recorder:
                'timestamp': datetime.fromtimestamp(self._origin_unix + elapsed, timezone.utc).isoformat(),
                'data': json_value(data)}
         self._file.write(json.dumps(row, ensure_ascii=False, allow_nan=False, separators=(',', ':')) + '\n')
+        self._counts[kind] += 1
+        if kind in ('scrub_frame', 'scrub_data', 'mqtt_data'):
+            stats = self._streams.setdefault(_stream_key(kind, data), dict(count=0, first_s=elapsed))
+            stats.update(count=stats['count'] + 1, last_s=elapsed)
+        elif kind == 'transport_gap':
+            self._missing[f"{data['transport']}/{data['stream']}"] += data['missing']
+        elif kind == 'transport_rejected':
+            self._rejected[f"{data['transport']}/{data['channel']}"] += 1
+
+    def _write_manifest(self):
+        summary = dict(schema_version=SCHEMA_VERSION, session=self._session.name,
+                       session_origin_unix_s=self._origin_unix, session_origin_monotonic_s=self._origin,
+                       duration_s=self._stopped_elapsed, state_hz=1 / self.state_period,
+                       segment_seconds=self.segment_seconds, event_counts=self._counts,
+                       streams=self._streams, missing_sequences=self._missing, rejected=self._rejected,
+                       dropped=self._dropped, stream_drops=self._stream_drops)
+        path = self._session / 'manifest.json'
+        temp = path.with_suffix('.tmp')
+        temp.write_text(json.dumps(summary, indent=2, allow_nan=False) + '\n', encoding='utf-8')
+        temp.replace(path)
 
     def _rotate(self, stamp):
         index = int((stamp - self._origin) // self.segment_seconds)
@@ -440,6 +509,7 @@ class Recorder:
             else:
                 self._write_state(snapshot, stamp)
             self._write('session_stop', {'dropped': self.status()['dropped']}, stamp)
+            self._flush()
         except Exception as error:
             with self._lock:
                 self._error = f'{type(error).__name__}: {error}'
@@ -455,10 +525,15 @@ class Recorder:
                 except OSError as error:
                     with self._lock:
                         self._error = str(error)
-            with self._lock:
-                self._active = False
+            if self._error is None:
+                try:
+                    self._write_manifest()
+                except OSError as error:
+                    with self._lock:
+                        self._error = str(error)
             # Release queued image bytes after a disk/serialization failure.
             with self._lock:
+                self._active = False
                 while not self._queue.empty():
                     self._queue.get_nowait()
                 self._pending_bytes = 0

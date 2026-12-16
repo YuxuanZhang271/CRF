@@ -39,7 +39,7 @@ python3 src/utilities/mqtt_broker/standalone/broker.py --bind 192.168.1.20 --por
 | 客户端 | 按协议发布 | 按协议订阅 |
 |---|---|---|
 | 外部语音模型 | 两台臂的 `command`、`query` | 两台臂的 `response` |
-| scrub-nurse | 本机的 `response` | 本机的 `command`、`query` |
+| scrub-nurse | 本机的 `response`、`telemetry/state` 和 `telemetry/perception` | 本机的 `command`、`query` |
 | 机械臂 2 | 本机的 `response` | 本机的 `command`、`query` |
 
 Topic 形如 `/device/{Device}/v1/command`。指令、查询和回包使用 QoS 1，发布时设 `retain=false`。外部语音模型按回包里的 `Device` 和 `requestId` 匹配任务。
@@ -69,8 +69,12 @@ python src/utilities/mqtt_broker/standalone/console.py --http-port 8082
 
 ### 遥测与组合任务
 
-控制台根据 FlexEndo 配置连接独立的 [WebSocket 服务](../../scrub_stream/README.md)，显示关节状态、夹爪、器械数量和右手位置。关闭实时流时，仍可查看 MQTT 心跳与任务回包。
+两个独立控制台共用同一个 MQTT 客户端实现。每次重连均建立新客户端，不重发旧的抓取、递送或 STOP。断线会取消未发出的自动递送。STOP 发出后 4 秒未确认，或收到 `RUNNING / RELEASING` 后 12 秒未确认，控制台会显示待核实，并每 5 秒用原 `requestId` 和 `sequenceId` 发一次 `Query`。重连并完成订阅后立即查询。只有最新 STOP 的匹配回包同时确认停稳和松爪，才解除该控制台的动作锁。此状态只在当前进程内保存。关闭网页或重启控制台不能证明机器人已停稳。
 
-选择「递送＋器械」并指定器械。控制台先发抓取，只有收到匹配的成功回包和 `ACTUATOR_ACK` 后才发独立的递送指令。每步最多等待 120 秒。断线、超时、查询、失败或 STOP 均中断衔接。关闭网页不会取消已提交的任务。
+两个控制台都订阅 `/device/scrub-nurse/v1/telemetry/state` 和 `/device/scrub-nurse/v1/telemetry/perception`。最新上报区标注数据来源。关节历史每秒最多保留一条，实时状态仍随每个有效样本更新。心跳、夹爪遥测和 MQTT 发送确认均不能代替 STOP 回包。Broker 启动时根据同目录的 `acl.conf` 更新运行目录中的 ACL。
 
-独立 STOP 按钮始终向机械臂 1 发送停止请求。收到匹配的停稳确认前，控制台阻止对该臂下发其他动作。**仓库中的控制器不支持远端 STOP，请单独核实机械臂状态。**
+此入口还根据 FlexEndo 配置连接独立的 [WebSocket 服务](../../scrub_stream/README.md)。优先显示有效 MQTT 样本，缺失或过期时使用可用的 WebSocket 观测。关闭 WebSocket 仍可接收 MQTT 遥测。
+
+选择「递送＋器械」并指定器械。控制台先发带 `reuseHeld=true` 的抓取请求。收到器械匹配的成功回包和 `ACTUATOR_ACK`、`TOOL_CONFIRMED` 或 `HELD_RECORD` 后才发带 `expectedTarget` 的递送指令。每步最多等待 120 秒。断线、超时、查询、失败或 STOP 均中断衔接。关闭网页不会取消已提交的任务。
+
+独立 STOP 按钮始终向机械臂 1 发送停止请求。收到匹配的停稳和松爪确认前，控制台阻止对该臂下发其他动作。**原版控制器拒绝 STOP。新版控制器停稳后会松开夹爪，器械可能掉落。请单独核实机械臂状态。**

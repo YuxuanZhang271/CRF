@@ -64,6 +64,30 @@ def voice_track(server):
 
 
 class Dashboard(unittest.TestCase):
+    def test_external_broker_is_discovery_only(self):
+        for host in ('auto', None, '127.0.0.1'):
+            srv = SimpleNamespace(recorder=Mock())
+            args = SimpleNamespace(mqtt_manage_broker=False, mqtt_broker_host='127.0.0.1',
+                                   mqtt_broker_port=1883, mqtt_heartbeat_interval_s=30,
+                                   stream_host=host, stream_port=8765)
+            with patch.object(app, 'ScrubNurse') as managed, patch.object(app, 'Receiver') as receiver, \
+                    patch.object(app, 'EndpointListener') as listener, ExitStack() as resources:
+                receiver.return_value.start.return_value.auto = host == 'auto'
+                app._start_scrub_control(srv, args, resources)
+                app._start_scrub_streams(srv, args, resources)
+                managed.assert_not_called()
+                self.assertFalse(srv.scrub.snapshot()['broker_connected'])
+                srv.scrub.request_stop()
+                publish = Mock()
+                srv.scrub.pump(publish)
+                publish.assert_not_called()
+                with self.assertRaises(RuntimeError):
+                    srv.scrub.reserve(1, None, srv.scrub.revision)
+                self.assertEqual(listener.called, host == 'auto')
+            srv.streams.close.assert_called_once()
+            if host == 'auto':
+                listener.return_value.start.return_value.close.assert_called_once()
+
     def test_config_orders_runtime_tasks_by_dashboard_index(self):
         handler = SimpleNamespace(path='/api/config', server=SimpleNamespace(camera=CameraFeed()), _json=Mock())
         app._Handler.do_GET(handler)

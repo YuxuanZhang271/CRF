@@ -85,6 +85,8 @@ def integrate(workspace, repo, *, crf_no_mic=False, vendor=None):
         raise ValueError('Local changes follow the managed block. Rebuild sn_bringup before installing.')
     if 'def generate_launch_description():' not in base:
         raise ValueError('Unexpected installed full_system.launch.py')
+    if 'utilities.scrub_stream.ros_observer' in base:
+        raise ValueError('This launch already includes the observer. Skip install_streaming.py.')
     if crf_no_mic:
         if workspace != repo / 'src/scrub_nurse_robo/ros2_ws' or install.is_symlink():
             raise ValueError('--crf-no-mic requires the bundled CRF workspace.')

@@ -37,7 +37,7 @@ python3 mqtt_broker/broker.py --bind 192.168.1.20 --port 1883
 | 客户端 | 按协议发布 | 按协议订阅 |
 |---|---|---|
 | 外部语音模型 | 两台臂的 `command`、`query` | 两台臂的 `response` |
-| scrub-nurse | 本机的 `response` | 本机的 `command`、`query` |
+| scrub-nurse | 本机的 `response`、`telemetry/state` 和 `telemetry/perception` | 本机的 `command`、`query` |
 | 机械臂 2 | 本机的 `response` | 本机的 `command`、`query` |
 
 Topic 形如 `/device/{Device}/v1/command`。指令、查询和回包使用 QoS 1，发布时设 `retain=false`。外部语音模型按回包里的 `Device` 和 `requestId` 匹配任务。
@@ -55,6 +55,12 @@ ros2 launch sn_bringup full_system.launch.py mqtt_host:=127.0.0.1 mqtt_port:=188
 
 ## Broker 控制台
 
+此入口使用完整 CRF 仓库中的[共享控制台后端](../../../utilities/mqtt_broker/standalone/console.py)，默认端口为 8080。保留当前目录的 `.state` 和网页资源。此入口仅通过 MQTT 接收遥测，不启动 WebSocket 接收器。
+
+两个独立控制台共用同一个 MQTT 客户端实现。每次重连均建立新客户端，不重发旧的抓取、递送或 STOP。断线会取消未发出的自动递送。STOP 发出后 4 秒未确认，或收到 `RUNNING / RELEASING` 后 12 秒未确认，控制台会显示待核实，并每 5 秒用原 `requestId` 和 `sequenceId` 发一次 `Query`。重连并完成订阅后立即查询。只有最新 STOP 的匹配回包同时确认停稳和松爪，才解除该控制台的动作锁。此状态只在当前进程内保存。关闭网页或重启控制台不能证明机器人已停稳。
+
+两个控制台都订阅 `/device/scrub-nurse/v1/telemetry/state` 和 `/device/scrub-nurse/v1/telemetry/perception`。最新上报区标注数据来源。关节历史每秒最多保留一条，实时状态仍随每个有效样本更新。心跳、夹爪遥测和 MQTT 发送确认均不能代替 STOP 回包。Broker 启动时根据同目录的 `acl.conf` 更新运行目录中的 ACL。
+
 启动本机 Broker 后，在另一个终端运行控制台，并在本机浏览器打开 `http://127.0.0.1:8080/`。控制台启动时读取 Broker 生成的 `.state/mosquitto.conf`，自动使用其中的 MQTT 监听地址和端口。没有配置文件时默认连接 `127.0.0.1:1883`。
 
 ```bash
@@ -64,3 +70,9 @@ python3 mqtt_broker/console.py
 连接其他 Broker 时使用 `--mqtt-host` 和 `--mqtt-port`。本机 Broker 自定义了运行目录时，两边传入相同的 `--state-dir`。网页端口可用 `--http-port` 修改。TLS 连接使用 `--mqtt-tls`，自签发 CA 可通过 `--ca-file` 指定。
 
 页面顶部显示三端在线状态和最近心跳时间。Broker 状态数据中断时显示「状态未知」。通信记录保留最近 300 条报文，可筛选「心跳」并查看原始 JSON。手动下发使用与外部语音模型相同的协议，每次生成新的 `requestId`，并根据机械臂的回包更新状态。
+
+「仅递送」直接递送当前持械。「递送＋器械」先向控制节点核对持械。同一器械跳过抓取，空手时先抓取，持有其他器械时拒绝。递送前再核对目标，详见[组合任务报文](../communication_protocol.md#give)。使用新版控制台时需同步更新 `sn_mqtt` 和 `sn_control`。
+
+独立 STOP 按钮始终指向机械臂 1。**停稳后会在当前位置松开夹爪，器械可能掉落。** 停稳和松爪均确认后才返回成功，夹爪区显示 `RELEASE / ACTUATOR_ACK`。断线、等待回包或「待核实」都不能说明操作已完成。
+
+完整实时流见[通信协议](../communication_protocol.md)。运行中的旧 Broker 需在维护窗口更新 ACL。

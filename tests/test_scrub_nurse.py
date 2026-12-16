@@ -48,6 +48,10 @@ def reply(request, state='SUCCEEDED', seq=2, **result):
                                             state=state, code='OK', message='test', result=result))
 
 
+RELEASED_STOP = dict(stopped=True, motion_state='STOPPED', gripperReleased=True,
+                     releaseAck='RELEASE_DONE', releaseStampNs=123)
+
+
 def grasp(request):
     return reply(request, target='forceps', gripConfirmation='ACTUATOR_ACK')
 
@@ -137,13 +141,47 @@ class TelemetryTests(unittest.TestCase):
             decode_data(raw.decode() + ' ')
         console = offline_console()
         msg = NS(topic='/device/scrub-nurse/v1/telemetry/state', retain=False, qos=1, payload=raw)
-        console.on_message(None, None, msg)
+        for change in [dict(retain=True), dict(topic=msg.topic.replace('state', 'perception')),
+                       dict(payload=raw + b' '), dict(payload=b'{')]:
+            console.on_message(None, None, NS(**{**vars(msg), **change}))
         self.assertFalse(console.snapshot(0)['samples'])
+        console.on_message(None, None, msg)
+        self.assertEqual(console.snapshot(0)['samples']['robot.state']['transport'], 'MQTT')
         self.assertTrue(console.streams.receive('robot', raw.decode()))
         self.assertFalse(console.streams.receive('robot', raw.decode()))
         self.assertEqual(console.snapshot(0)['samples']['robot.state']['body'], packet['body'])
         console.set_connection(False, 'offline')
-        self.assertTrue(console.snapshot(0)['samples'])  # Separate transports.
+        self.assertEqual(console.snapshot(0)['samples']['robot.state']['transport'], 'WebSocket')
+
+    def test_gateway_nullable_feedback_and_rate_limited_history(self):
+        console = offline_console()
+        state = self.examples['robot.state']
+        state['body'].update(status='NO_FEEDBACK', positionRad=None, velocityRadS=None,
+                             effortNm=None, reference=None, tcp=None)
+        state['data']['source']['stamp'] = None
+        self.assertFalse(console.streams.receive('robot', json.dumps(state)))
+        topic = '/device/scrub-nurse/v1/telemetry/'
+        def deliver(group, packet):
+            console.on_message(None, None, NS(topic=topic + group, retain=False, qos=1,
+                                              payload=json.dumps(packet).encode()))
+        deliver('state', state)
+        self.assertEqual(console.snapshot(0)['samples']['robot.state']['body']['status'], 'NO_FEEDBACK')
+        later = data_examples()['robot.state']
+        later['data']['messageId'] = str(uuid4())
+        later['data']['source']['sourceSequence'] += 1
+        deliver('state', later)
+        deliver('state', later)
+        deliver('state', state)
+        snapshot = console.snapshot(0)
+        self.assertEqual(len(snapshot['entries']), 1)
+        self.assertEqual(snapshot['samples']['robot.state']['body']['status'], 'OK')
+        hand = self.examples['perception.hand']
+        hand['body'].update(visible=False, pose=None)
+        hand['data']['source']['stamp'] = hand['data']['frameId'] = None
+        deliver('perception', hand)
+        self.assertFalse(console.snapshot(0)['samples']['perception.hand']['body']['visible'])
+        console.set_connection(False, 'offline')
+        self.assertFalse(console.snapshot(0)['samples'])
 
 
 def offline_console():
@@ -155,14 +193,145 @@ def offline_console():
 
 
 class ConsoleTests(unittest.TestCase):
+    def test_stop_deadlines_late_ack_and_supersession(self):
+        console = offline_console()
+        packets = []
+        def publish(topic, payload, **options):
+            packets.append((topic, json.loads(payload), options))
+            return NS(rc=0)
+        console.client.publish = publish
+        def receive(packet, **kwargs):
+            console.on_message(None, None, NS(topic=RESPONSE, payload=json.dumps(packet).encode(),
+                                              qos=1, retain=False, **kwargs))
+        with patch('utilities.mqtt_broker.standalone.console.monotonic', return_value=10) as clock:
+            first = console.submit(dict(device=DEVICE, action='stop'))['packet']
+            clock.return_value = 14
+            self.assertEqual(console.snapshot(0)['stopStatus'], 'UNKNOWN')
+            console._query_stop()
+            topic, query, options = packets[-1]
+            self.assertEqual((topic, query['type'], query['body']), (QUERY, 'Query', {}))
+            self.assertEqual(query['sequenceId'], first['sequenceId'])
+            self.assertEqual(query['data'], first['data'])
+            self.assertEqual(options['properties'].CorrelationData, first['data']['requestId'].encode())
+            self.assertEqual((options['qos'], options['retain']), (1, False))
+            console._query_stop()
+            self.assertEqual(len(packets), 2)
+            clock.return_value = 19
+            console._query_stop()
+            self.assertEqual(len(packets), 3)
+            second = console.submit(dict(device=DEVICE, action='stop'))['packet']
+            receive(reply(first, **RELEASED_STOP))
+            running = reply(second, 'RUNNING', seq=1)
+            running['body']['code'] = 'RELEASING'
+            receive(running)
+            clock.return_value = 30
+            receive(running)
+            console._query_stop()
+            self.assertEqual(console.snapshot(0)['stopStatus'], 'RELEASING')
+            self.assertEqual(len(packets), 4)
+            clock.return_value = 31
+            console._query_stop()
+            self.assertEqual(packets[-1][1]['data'], second['data'])
+            receive(reply(second, seq=2, stopped=True, motion_state='STOPPED'))
+            receive(reply(second, seq=2, **RELEASED_STOP))
+            receive(reply(second, seq=3, **RELEASED_STOP), properties=NS(CorrelationData=b'wrong'))
+            receive(dict(reply(second, seq=3, **RELEASED_STOP), timestamp=0))
+            with self.assertRaises(ValueError):
+                console.submit(dict(device=DEVICE, action='deliver'))
+            receive(reply(second, seq=4, **RELEASED_STOP))
+            clock.return_value = 80
+            console._query_stop()
+            self.assertFalse(console.snapshot(0)['stopPending'])
+            self.assertEqual([item[0] for item in packets], [COMMAND, QUERY, QUERY, COMMAND, QUERY])
+
+    def test_console_loopback_reconnect_only_queries(self):
+        import subprocess
+        import paho.mqtt.client as mqtt
+        from utilities.mqtt_broker.standalone.broker import prepare_config, mosquitto_runtime
+        from utilities.mqtt_broker.standalone.console import Console
+        def wait_for(predicate):
+            end = time.monotonic() + 6
+            while not predicate():
+                if time.monotonic() >= end:
+                    self.fail('Timed out waiting for console or broker')
+                time.sleep(.02)
+
+        try:
+            broker, env = mosquitto_runtime()
+        except RuntimeError as error:
+            self.skipTest(str(error))
+        host = '127.0.0.1'
+        with socket.socket() as sock:
+            sock.bind((host, 0))
+            port = sock.getsockname()[1]
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        prepare_config(NS(bind=host, port=port, tls_cert=None), directory)
+        child = subprocess.Popen([broker, '-c', 'mosquitto.conf'], cwd=directory, env=env,
+                                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        self.addCleanup(child.wait, 5)
+        self.addCleanup(child.terminate)
+        console = Console(NS(mqtt_host=host, mqtt_port=port, mqtt_tls=False))
+        console.start()
+        self.addCleanup(console.close)
+        wait_for(lambda: console.connected)
+        self.assertIsNone(child.poll())
+        inbox = Queue()
+        ready = threading.Event()
+        peer = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, protocol=mqtt.MQTTv5)
+        peer.on_subscribe = lambda *args: ready.set()
+        peer.on_message = lambda client, userdata, msg: inbox.put((msg.topic, json.loads(msg.payload)))
+        peer.connect(host, port)
+        peer.subscribe([(COMMAND, 1), (QUERY, 1)])
+        peer.loop_start()
+        self.addCleanup(peer.loop_stop)
+        self.addCleanup(peer.disconnect)
+        self.assertTrue(ready.wait(3))
+        peer.publish('/device/scrub-nurse/v1/telemetry/state', json.dumps(data_examples()['robot.state']), qos=1)
+        wait_for(lambda: 'robot.state' in console.snapshot(0)['samples'])
+        first = console.client
+        # Simulate loss after Paho enqueues QoS 1 but before the socket write.
+        with patch.object(first, '_send_publish', return_value=mqtt.MQTT_ERR_NO_CONN):
+            grab = console.submit(dict(device=DEVICE, action='grasp', target='clip'))
+            stop = console.submit(dict(device=DEVICE, action='stop'))
+        self.assertEqual((grab['status'], stop['status']), ('UNKNOWN', 'UNKNOWN'))
+        first.disconnect()
+        wait_for(lambda: console.connected and console.client is not first)
+        topic, packet = inbox.get(timeout=3)
+        self.assertEqual((topic, packet['type'], packet['body']), (QUERY, 'Query', {}))
+        self.assertEqual(packet['data'], stop['packet']['data'])
+        peer.publish(RESPONSE, json.dumps(reply(stop['packet'], **RELEASED_STOP)), qos=1)
+        wait_for(lambda: not console.snapshot(0)['stopPending'])
+        console.submit(dict(device=DEVICE, action='grasp', target='forceps'))
+        self.assertEqual(inbox.get(timeout=3)[1]['body']['target'], 'forceps')
+        self.assertTrue(inbox.empty())
+
+    def test_protocol_params_are_action_specific(self):
+        from utilities.mqtt_broker.protocol import ProtocolError, decode as parse
+        request = dict(Device=DEVICE, type='Command', timestamp=1, sequenceId=1,
+                       data=dict(requestId=str(uuid4()), ttlMs=5000))
+        for action, params, allowed in [
+            ('grasp', {'reuseHeld': True}, True), ('deliver', {'expectedTarget': 'forceps'}, True),
+            ('grasp', {'reuseHeld': 1}, False), ('grasp', {'expectedTarget': 'forceps'}, False),
+            ('deliver', {'expectedTarget': ''}, False), ('deliver', {'reuseHeld': True}, False),
+            ('stop', {'reuseHeld': True}, False), ('grasp_or_reuse', {}, False),
+        ]:
+            body = dict(action=action, target='forceps' if action == 'grasp' else None, params=params)
+            raw = json.dumps(dict(request, body=body)).encode()
+            if allowed:
+                self.assertEqual(parse(raw, DEVICE, 'Command')['body'], body)
+            else:
+                with self.assertRaises(ProtocolError):
+                    parse(raw, DEVICE, 'Command')
+
     def test_give_delivers_once_and_never_resumes_after_interruption(self):
-        for case in ('success', 'stop', 'timeout', 'disconnect', 'wrong_tool', 'no_ack',
+        for case in ('success', 'held', 'stop', 'timeout', 'disconnect', 'wrong_tool', 'no_ack',
                      'FAILED', 'UNKNOWN', 'CANCELED', 'REJECTED'):
             with self.subTest(case=case):
                 console = offline_console()
                 sent = []
                 console.client.publish = lambda topic, raw, **kw: sent.append(json.loads(raw)) or NS(rc=0)
                 console.submit(dict(device=DEVICE, action='give', target='forceps'))
+                self.assertEqual(sent[0]['body']['params'], {'reuseHeld': True})
                 response = grasp(sent[0])
                 body = response['body']
                 if case == 'stop':
@@ -174,6 +343,8 @@ class ConsoleTests(unittest.TestCase):
                     console.set_connection(True, 'online')
                 elif case == 'wrong_tool':
                     body['result']['target'] = 'clip'
+                elif case == 'held':
+                    body['result']['gripConfirmation'] = 'HELD_RECORD'
                 elif case == 'no_ack':
                     body['result'].pop('gripConfirmation')
                 elif case != 'success':
@@ -183,11 +354,12 @@ class ConsoleTests(unittest.TestCase):
                     console.on_message(None, None, NS(topic=RESPONSE, retain=False, qos=1,
                                                      payload=json.dumps(reply_packet).encode()))
                 deliveries = [p for p in sent if p['body']['action'] == 'deliver']
-                self.assertEqual(len(deliveries), int(case == 'success'))
+                self.assertEqual(len(deliveries), int(case in ('success', 'held')))
                 if deliveries:
                     self.assertNotEqual(sent[0]['data']['requestId'], deliveries[0]['data']['requestId'])
                     self.assertNotEqual(sent[0]['sequenceId'], deliveries[0]['sequenceId'])
                     self.assertIsNone(deliveries[0]['body']['target'])
+                    self.assertEqual(deliveries[0]['body']['params'], {'expectedTarget': 'forceps'})
 
 
 class RemoteTaskTests(unittest.TestCase):
@@ -258,6 +430,7 @@ class RemoteTaskTests(unittest.TestCase):
         for outcome in ('RELEASED', 'ARRIVED_HOLDING', 'ARRIVED_NO_RELEASE'):
             self.pulse()
             a = self.submit()
+            self.assertEqual(a['body'], dict(action='grasp', target='forceps', params={'reuseHeld': True}))
             with self.assertRaises(RuntimeError):
                 self.submit()
             self.now += .04
@@ -268,7 +441,7 @@ class RemoteTaskTests(unittest.TestCase):
             self.pump()
             b = self.sent[-1]
             self.assertNotEqual(a['data']['requestId'], b['data']['requestId'])
-            self.assertEqual(b['body'], dict(action='deliver', target=None))
+            self.assertEqual(b['body'], dict(action='deliver', target=None, params={'expectedTarget': 'forceps'}))
             self.remote.receive(RESPONSE, grasp(a))
             self.remote.receive(RESPONSE, reply(b, outcome=outcome))
             self.pump()
@@ -316,7 +489,7 @@ class RemoteTaskTests(unittest.TestCase):
         self.assertNotEqual(stop['data']['requestId'], action['data']['requestId'])
         self.remote.receive(RESPONSE, reply(stop, 'ACCEPTED', 1))
         self.assertEqual(self.remote.snapshot()['stop']['state'], 'ACCEPTED')
-        self.remote.receive(RESPONSE, reply(stop, stopped=True, motion_state='STOPPED'))
+        self.remote.receive(RESPONSE, reply(stop, **RELEASED_STOP))
         self.assertEqual(self.remote.snapshot()['stop']['state'], 'SUCCEEDED')
         self.assertTrue(self.remote.snapshot()['busy'])
         self.now = 7
@@ -365,16 +538,104 @@ class RemoteTaskTests(unittest.TestCase):
         self.assertEqual(self.sent[-1]['data'], stop['data'])
         self.assertEqual(self.sent[-1]['sequenceId'], stop['sequenceId'])
         self.pulse()
-        self.remote.receive(RESPONSE, reply(stop, stopped=True, motion_state='STOPPED'))
+        self.remote.receive(RESPONSE, reply(stop, **RELEASED_STOP))
         self.remote.receive(RESPONSE, reply(stop, seq=3, stopped=True, motion_state='MOVING'))
         with self.assertRaises(RuntimeError):
             self.submit()
         self.now = 9
         self.pump()
         self.assertEqual([p['type'] for p in self.sent], ['Command', 'Query', 'Query'])
-        self.remote.receive(RESPONSE, reply(stop, seq=4, stopped=True, motion_state='STOPPED'))
+        self.remote.receive(RESPONSE, reply(stop, seq=4, **RELEASED_STOP))
         self.assertFalse(self.remote.snapshot()['busy'])
         self.submit()
+
+    def test_give_after_grab_reuses_only_the_confirmed_instrument(self):
+        self.pulse()
+        tool = 'needle_holder'
+        grab = self.submit(17, tool)
+        self.assertEqual(grab['body'], dict(action='grasp', target=tool))
+        self.remote.receive(RESPONSE, reply(grab, target=tool, gripConfirmation='ACTUATOR_ACK'))
+        self.assertEqual(self.remote.snapshot()['task']['state'], 'SUCCEEDED')
+        check = self.submit(18, tool)
+        self.assertEqual(check['body'], dict(action='grasp', target=tool, params={'reuseHeld': True}))
+        self.assertNotEqual(grab['data']['requestId'], check['data']['requestId'])
+        self.remote.receive(RESPONSE, reply(grab, target=tool, gripConfirmation='ACTUATOR_ACK'))
+        self.pump()
+        self.assertEqual(len(self.sent), 2)
+        held = reply(check, target=tool, gripConfirmation='HELD_RECORD')
+        self.remote.receive(RESPONSE, held)
+        self.remote.receive(RESPONSE, held)
+        self.pump()
+        delivery = self.sent[-1]
+        self.assertEqual(delivery['body'], dict(action='deliver', target=None, params={'expectedTarget': tool}))
+        self.assertNotEqual(delivery['data']['requestId'], check['data']['requestId'])
+        self.remote.receive(RESPONSE, reply(delivery, outcome='RELEASED'))
+        self.pump()
+        task = self.remote.snapshot()['task']
+        self.assertEqual((task['index'], task['grip_confirmation'], task['outcome']), (18, 'HELD_RECORD', 'RELEASED'))
+        self.assertEqual(len(self.sent), 3)
+
+    def test_give_rejects_wrong_held_target_and_unconfirmed_results(self):
+        for case in ('rejected', 'wrong_target', 'wrong_code', 'missing_confirmation', 'interrupted', 'timeout'):
+            with self.subTest(case=case):
+                self.setUp()
+                self.pulse()
+                check = self.submit(18, 'needle_holder')
+                result = reply(check, target='needle_holder', gripConfirmation='HELD_RECORD')
+                if case == 'rejected':
+                    result = reply(check, 'REJECTED', heldTarget='clip')
+                    result['body']['code'] = 'PRECONDITION_FAILED'
+                elif case == 'wrong_target':
+                    result['body']['result']['target'] = 'clip'
+                elif case == 'wrong_code':
+                    result['body']['code'] = 'PRECONDITION_FAILED'
+                elif case == 'missing_confirmation':
+                    del result['body']['result']['gripConfirmation']
+                elif case == 'timeout':
+                    self.now += 7
+                self.remote.receive(RESPONSE, result)
+                if case == 'interrupted':
+                    self.remote.request_stop()
+                self.pump()
+                self.assertFalse(any(m['body'].get('action') == 'deliver' for m in self.sent))
+                if case == 'rejected':
+                    self.assertEqual(self.remote.snapshot()['task']['held_target'], 'clip')
+                if case == 'interrupted':
+                    self.assertEqual(self.sent[-1]['body']['action'], 'stop')
+
+    def test_unsolicited_held_record_cannot_authorize_delivery(self):
+        self.pulse()
+        request = self.submit(17)
+        self.remote.receive(RESPONSE, reply(request, target='forceps', gripConfirmation='HELD_RECORD'))
+        self.pump()
+        self.assertEqual(self.sent, [request])
+        self.assertEqual(self.remote.snapshot()['task']['state'], 'FAILED')
+
+    def test_stop_waits_for_release_and_rejects_incomplete_evidence(self):
+        self.pulse()
+        self.remote.request_stop()
+        self.pump()
+        stop, = self.sent
+        releasing = reply(stop, 'RUNNING', 1, stopped=True)
+        releasing['body']['code'] = 'RELEASING'
+        self.remote.receive(RESPONSE, releasing)
+        self.now = 10
+        self.pump()
+        self.assertEqual(self.sent, [stop])
+        self.assertEqual(self.remote.snapshot()['stop']['state'], 'RUNNING')
+        for seq, invalid in enumerate([dict(stopped=True, motion_state='STOPPED'),
+                                       dict(RELEASED_STOP, releaseStampNs=True),
+                                       dict(RELEASED_STOP, releaseStampNs=0),
+                                       dict(RELEASED_STOP, gripperReleased=False),
+                                       dict(RELEASED_STOP, releaseAck='PENDING'),
+                                       dict(RELEASED_STOP, motion_state='MOVING')], 2):
+            self.remote.receive(RESPONSE, reply(stop, seq=seq, **invalid))
+            self.assertTrue(self.remote.snapshot()['busy'])
+        self.now = 13
+        self.pump()
+        self.assertEqual(self.sent[-1]['type'], 'Query')
+        self.remote.receive(RESPONSE, reply(stop, seq=9, **RELEASED_STOP))
+        self.assertFalse(self.remote.snapshot()['busy'])
 
     def test_timeout_and_superseded_stop(self):
         self.pulse()
@@ -385,9 +646,9 @@ class RemoteTaskTests(unittest.TestCase):
         self.remote.request_stop()
         self.pump()
         first, latest = self.sent
-        self.remote.receive(RESPONSE, reply(first, stopped=True, motion_state='STOPPED'))
+        self.remote.receive(RESPONSE, reply(first, **RELEASED_STOP))
         self.assertTrue(self.remote.snapshot()['busy'])
-        self.remote.receive(RESPONSE, reply(latest, stopped=True, motion_state='STOPPED'))
+        self.remote.receive(RESPONSE, reply(latest, **RELEASED_STOP))
         self.assertFalse(self.remote.snapshot()['busy'])
 
     def test_stop_not_replayed_after_offline_timeout_or_disconnect(self):
@@ -594,7 +855,7 @@ class BrokerTests(unittest.TestCase):
                     self.assertEqual(acks.get(timeout=3).value, 0x87)  # Not authorized
                 for group in ('state', 'perception'):
                     peer.publish(f'/device/scrub-nurse/v1/telemetry/{group}', b'{}', qos=1)
-                    self.assertEqual(acks.get(timeout=3).value, 0x87)
+                    self.assertFalse(acks.get(timeout=3).is_failure)
                 peer.publish(HEARTBEAT, json.dumps(heartbeat(DEVICE, 0)))
                 wait(lambda s: s['connection'] == 'Online')
                 remote.reserve(18, 'forceps', remote.snapshot()['revision'])
@@ -603,6 +864,8 @@ class BrokerTests(unittest.TestCase):
                     request = decode(message.payload, DEVICE, 'Command')
                     self.assertEqual(message.topic, COMMAND)
                     self.assertEqual(request['body']['action'], action)
+                    self.assertEqual(request['body']['params'], {'reuseHeld': True} if action == 'grasp'
+                                     else {'expectedTarget': 'forceps'})
                     self.assertEqual(message.properties.ResponseTopic, RESPONSE)
                     self.assertEqual(message.properties.CorrelationData, request['data']['requestId'].encode())
                     peer.publish(RESPONSE, json.dumps(reply(request, 'ACCEPTED', 1)), qos=1)

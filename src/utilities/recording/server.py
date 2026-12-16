@@ -19,8 +19,9 @@ SRC_DIR = Path(__file__).resolve().parents[2]
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from utilities.recording.viewer import RecordingData, event_label
+from utilities.recording.viewer import TRANSPORT_EVENTS, RecordingData, event_label
 from utilities.runtime.status import RECORDINGS_DIR
+from utilities.scrub_stream.telemetry import STALE_AFTER
 
 STATIC = SRC_DIR / 'utilities' / 'ui'
 
@@ -55,12 +56,18 @@ class RecordingArchive:
             if old and old['signature'] == signature:
                 return old
             data = {'path': path, 'signature': signature, 'states': [], 'frames': [], 'rgb': [], 'depth': [],
+                    'files': files, 'samples': {}, 'network': [], 'missing': Counter(), 'rejected': Counter(),
+                    'cached_at_start': {}, 'socket_arm': [], 'mqtt_arm': [],
                     'events': [], 'configs': [], 'yolo': [], 'audio': [], 'performance': [], 'invalid': 0,
                     'counts': Counter(), 'duration_s': 0., 'ended': False, 'dropped': {}}
-            for file in files:
-                with file.open(encoding='utf-8') as stream:
+            for file_id, file in enumerate(files):
+                if not file.resolve().is_relative_to(path):
+                    raise ValueError('Event file outside recording session.')
+                with file.open('rb') as stream:
+                    end = 0
                     for line in stream:
-                        if not line.endswith('\n'):
+                        offset, end = end, end + len(line)
+                        if not line.endswith(b'\n'):
                             continue
                         try:
                             row = json.loads(line)
@@ -68,6 +75,30 @@ class RecordingArchive:
                             if (type(stamp) not in (int, float) or not math.isfinite(stamp) or stamp < 0
                                     or not isinstance(payload, dict) or not isinstance(kind, str)):
                                 raise ValueError('Invalid record')
+                            # Index full-rate observations by byte offset. Only decode the selected
+                            # sample again, without retaining every detection and joint array in RAM.
+                            if kind in ('scrub_data', 'mqtt_data', 'scrub_frame'):
+                                transport = 'MQTT' if kind == 'mqtt_data' else 'WebSocket'
+                                meta = payload if kind == 'scrub_frame' else payload.get('data')
+                                if not isinstance(meta, dict) or not isinstance(meta.get('stream'), str):
+                                    raise ValueError('Invalid stream')
+                                key = transport + '/' + meta['stream']
+                                data['samples'].setdefault(key, []).append((stamp, file_id, offset))
+                                if meta['stream'] == 'robot.state':
+                                    body = payload.get('body')
+                                    valid = isinstance(body, dict) and body.get('status') == 'OK'
+                                    joints = body.get('positionRad') if valid else None
+                                    if not isinstance(joints, list) or len(joints) != 6:
+                                        joints = None
+                                    series = 'mqtt_arm' if kind == 'mqtt_data' else 'socket_arm'
+                                    data[series].append((stamp, joints))
+                            if kind in TRANSPORT_EVENTS:
+                                data['network'].append((stamp, kind, payload))
+                                if kind == 'transport_gap' and type(payload.get('missing')) is int:
+                                    key = f"{payload.get('transport')}/{payload.get('stream')}"
+                                    data['missing'][key] += payload['missing']
+                                if kind == 'transport_rejected':
+                                    data['rejected'][f"{payload.get('transport')}/{payload.get('channel')}"] += 1
                             data['duration_s'] = max(data['duration_s'], stamp)
                             data['counts'][kind] += 1
                             if kind == 'state':
@@ -75,6 +106,9 @@ class RecordingArchive:
                                 data['dropped'] = payload.get('recording', {}).get('dropped', {})
                             elif kind == 'session_start' and payload.get('snapshot'):
                                 data['states'].append((stamp, payload['snapshot']))
+                                remote = payload['snapshot'].get('scrub_nurse')
+                                if isinstance(remote, dict):
+                                    data['cached_at_start'] = remote.get('cached_at_start') or {}
                                 if payload['snapshot'].get('performance'):
                                     data['performance'].append((stamp, payload['snapshot']['performance']))
                             elif kind == 'performance':
@@ -97,15 +131,69 @@ class RecordingArchive:
                             if kind in ('task', 'llm', 'mqtt', 'console', 'command', 'command_result', 'state_error', 'camera_recording_error', 'perception_mode', 'surgical_stage', 'config', 'session_stop'):
                                 if payload.get('path') != '/api/key/heartbeat':
                                     data['events'].append((stamp, kind, payload))
-                        except (ValueError, TypeError, KeyError):
+                        except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
                             data['invalid'] += 1
-            for key in ('states', 'frames', 'rgb', 'depth', 'events', 'configs', 'yolo', 'audio', 'performance'):
+            for rows in data['samples'].values():
+                rows.sort()
+            data['network'].sort(key=lambda row: row[0])
+            for key in ('states', 'frames', 'rgb', 'depth', 'events', 'configs', 'yolo', 'audio',
+                        'performance', 'socket_arm', 'mqtt_arm'):
                 data[key].sort(key=lambda item: item[0])
                 data[key + '_times'] = [r[0] for r in data[key]]
             if len(self._cache) >= 2:
                 self._cache.pop(next(iter(self._cache)))
             self._cache[name] = data
             return data
+
+    def streams(self, name, *, summary_only=False):
+        data = self.load(name)
+        manifest = data['path'] / 'manifest.json'
+        drops = None
+        if manifest.is_file() and manifest.resolve().is_relative_to(data['path']):
+            try:
+                summary = json.loads(manifest.read_bytes())
+                values = summary.get('stream_drops') if isinstance(summary, dict) else None
+                if isinstance(values, dict) and all(type(n) is int and n >= 0 for n in values.values()):
+                    drops = values
+            except (OSError, ValueError, RecursionError):
+                pass
+        inventory = {}
+        for key in sorted(data['samples'].keys() | data['missing'].keys() | (drops or {}).keys()):
+            rows = data['samples'].get(key)
+            inventory[key] = dict(count=len(rows) if rows else 0, first_s=rows[0][0] if rows else None,
+                                  last_s=rows[-1][0] if rows else None, missing=data['missing'][key],
+                                  dropped=drops.get(key, 0) if drops is not None else None)
+        if summary_only:
+            latency = [(t, d['ms']) for t, k, d in data['network']
+                       if k == 'mqtt' and d.get('event') == 'first_reply'
+                       and type(d.get('ms')) in (int, float) and math.isfinite(d['ms'])]
+            return dict(streams=inventory, latency=latency)
+        return dict(streams=inventory, rejected=data['rejected'], dropped=data['dropped'],
+                    cached_at_start=data['cached_at_start'],
+                    events=[dict(time=t, kind=k, label=event_label(k, d), data=d)
+                            for t, k, d in data['network']])
+
+    def sample(self, name, key, cursor):
+        if not math.isfinite(cursor) or cursor < 0:
+            raise ValueError('Invalid playback time.')
+        data = self.load(name)
+        rows = data['samples'].get(key)
+        if not rows:
+            raise ValueError('Unknown recorded stream.')
+        idx = bisect_right(rows, (cursor, math.inf)) - 1
+        if idx < 0:
+            return dict(sample=None, next_s=rows[0][0])
+        stamp, file_id, offset = rows[idx]
+        path = data['files'][file_id].resolve()
+        if not path.is_relative_to(data['path']):
+            raise ValueError('Invalid recording path.')
+        with path.open('rb') as stream:
+            stream.seek(offset)
+            packet = json.loads(stream.readline())['data']
+        stream_name = key.partition('/')[2]
+        ttl = STALE_AFTER.get(stream_name, 1 if stream_name in ('camera.rgb', 'camera.depth') else None)
+        return dict(time=stamp, sample=packet, stale_after=ttl,
+                    next_s=rows[idx + 1][0] if idx + 1 < len(rows) else None)
 
     @staticmethod
     def _window(data, key, start, end, maximum):
@@ -129,6 +217,9 @@ class RecordingArchive:
         frames = data['frames']
         lo = max(0, bisect_right(data['frames_times'], start) - 1)
         hi = bisect_right(data['frames_times'], start + duration)
+        # Keep a single measured source across windows. The two transports have
+        # independent clocks and sequence spaces, and reference angles are targets.
+        arm = 'socket_arm' if data['socket_arm'] else 'mqtt_arm'
         return {'session': name, 'duration_s': data['duration_s'], 'ended': data['ended'],
                 'counts': data['counts'], 'invalid': data['invalid'], 'dropped': data['dropped'],
                 'has_audio': bool(data['audio']),
@@ -136,6 +227,7 @@ class RecordingArchive:
                 'depth': self.scrub_window(data, 'depth', start, start + duration),
                 'performance': self._window(data, 'performance', max(0, start - 60), start + duration, 400),
                 'states': self._window(data, 'states', start, start + duration, 1500),
+                'scrub_arm': self._window(data, arm, start, start + duration, 3000),
                 'yolo': self._window(data, 'yolo', start, start + duration, 1500),
                 'configs': self._window(data, 'configs', start, start + duration, 200),
                 'events': [{'time': t, 'kind': kind, 'data': payload, 'label': event_label(kind, payload)}
@@ -233,6 +325,7 @@ def serve_recording(handler, url, archive):
     """Shared read-only routes for the dashboard and standalone replay server."""
     assets = {'/viewer': ('recording.html', 'text/html'),
               '/static/recording.js': ('recording.js', 'text/javascript'),
+              '/static/recording_streams.js': ('recording_streams.js', 'text/javascript'),
               '/static/recording.css': ('recording.css', 'text/css'),
               '/static/recording_audio.js': ('recording_audio.js', 'text/javascript'),
               '/static/performance.js': ('performance.js', 'text/javascript'),
@@ -242,12 +335,17 @@ def serve_recording(handler, url, archive):
         filename, mime = assets[url.path]
         handler._send(200, mime + '; charset=utf-8', (STATIC / filename).read_bytes())
         return True
-    if url.path not in ('/api/viewer/sessions', '/api/viewer/window', '/api/viewer/frame', '/api/viewer/audio', '/api/viewer/scrub'):
+    if url.path not in ('/api/viewer/sessions', '/api/viewer/window', '/api/viewer/frame', '/api/viewer/audio',
+                        '/api/viewer/scrub', '/api/viewer/streams', '/api/viewer/sample'):
         return False
     try:
         args = parse_qs(url.query)
         if url.path == '/api/viewer/sessions':
             result = {'sessions': archive.sessions()}
+        elif url.path == '/api/viewer/streams':
+            result = archive.streams(args['session'][0], summary_only=args.get('summary') == ['1'])
+        elif url.path == '/api/viewer/sample':
+            result = archive.sample(args['session'][0], args['stream'][0], float(args['time'][0]))
         elif url.path == '/api/viewer/window':
             result = archive.window(args.get('session', [''])[0], float(args.get('start', ['0'])[0]),
                                     float(args.get('duration', ['60'])[0]))

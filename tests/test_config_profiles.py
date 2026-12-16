@@ -31,6 +31,22 @@ class DeviceProfileTests(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, 'mqtt.allow_anonymous'):
                             load_flex_endo_settings(directory)
 
+    def test_broker_ownership_defaults_to_managed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            local = json.loads((ROOT / 'config/flex-endo.example.json').read_text())
+            path = directory / 'flex-endo.local.json'
+            self.assertIs(local['mqtt'].pop('manage_broker'), True)
+            path.write_text(json.dumps(local))
+            self.assertTrue(load_flex_endo_settings(directory).manage_broker)
+            local['mqtt']['manage_broker'] = False
+            path.write_text(json.dumps(local))
+            self.assertFalse(load_flex_endo_settings(directory).app_defaults()['mqtt_manage_broker'])
+            local['mqtt']['manage_broker'] = 1
+            path.write_text(json.dumps(local))
+            with self.assertRaisesRegex(ValueError, 'mqtt.manage_broker'):
+                load_flex_endo_settings(directory)
+
     def test_microphone_profile_and_legacy_defaults(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)

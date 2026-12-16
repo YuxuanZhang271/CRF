@@ -163,6 +163,15 @@ recordings/
 # Downloaded model weights / local caches
 # ---------------------------------------------------------
 models/
+# Vendored detector source in the Ubuntu update layer, never checkpoints.
+!/src/scrub_nurse_robo/updates/src/sn_detection/ultralytics/models/
+!/src/scrub_nurse_robo/updates/src/sn_detection/ultralytics/cfg/models/
+/src/scrub_nurse_robo/updates/**/models/**/*
+!/src/scrub_nurse_robo/updates/**/models/**/
+!/src/scrub_nurse_robo/updates/src/sn_detection/ultralytics/models/**/*.py
+!/src/scrub_nurse_robo/updates/src/sn_detection/ultralytics/cfg/models/**/*.yaml
+!/src/scrub_nurse_robo/updates/src/sn_detection/ultralytics/cfg/models/README.md
+/src/scrub_nurse_robo/updated_ws/
 .huggingface/
 # Keep submodule worktrees and vendored SDK source visible to Git.
 

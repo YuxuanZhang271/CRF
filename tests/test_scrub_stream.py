@@ -23,8 +23,8 @@ from utilities.runtime.status import Recorder
 
 
 class StreamTests(unittest.TestCase):
-    def wait_for(self, ready):
-        end = time.monotonic() + 6
+    def wait_for(self, ready, timeout=6):
+        end = time.monotonic() + timeout
         while not ready():
             if time.monotonic() > end:
                 self.fail('Timed out waiting for stream')
@@ -235,6 +235,18 @@ class StreamTests(unittest.TestCase):
             self.assertTrue((detector / 'models/yolo/model.py').is_file())
             self.assertTrue((detector / 'cfg/models/example.yaml').is_file())
 
+    def test_delivery_phases_and_feedback_only_recordings(self):
+        from utilities.runtime.status import scrub_readings
+        pub = Publisher()
+        receiver = Receiver(None, None)
+        for phase in ('BRAKING', 'FINAL_APPROACH'):
+            pub.sample('perception.hand', dict(phase=phase, side='right', visible=False, pose=None),
+                       time.time_ns(), '/delivery/hand_pose', 'world')
+            self.assertTrue(receiver.receive('perception', pub.latest['perception.hand'][1]))
+            snapshot = scrub_readings(None, receiver)
+            self.assertEqual(snapshot['telemetry']['perception.hand']['body']['phase'], phase)
+            self.assertIsNone(snapshot['stop'])
+
     @patch.dict(os.environ, {'SN_STREAM_TOKEN': 'test-key', 'SN_MQTT_USERNAME': 'scrub-nurse',
                              'SN_MQTT_PASSWORD': 'loopback-test'})
     def test_automatic_pairing_through_managed_broker(self):
@@ -283,6 +295,48 @@ class StreamTests(unittest.TestCase):
                         worker.join(3)
                 remote.close()
             self.assertFalse(any(t.is_alive() for t in threads + receiver.threads))
+
+    @patch.dict(os.environ, {'SN_STREAM_TOKEN': 'test-key', 'SN_MQTT_USERNAME': '',
+                             'SN_MQTT_PASSWORD': ''})
+    def test_discovery_with_existing_standalone_broker(self):
+        import socket
+        import subprocess
+        from utilities.mqtt_broker.broker import mosquitto_runtime
+        from utilities.scrub_stream.discovery import announce
+        from utilities.scrub_stream.listener import EndpointListener
+
+        try:
+            executable = mosquitto_runtime()
+        except RuntimeError as exc:
+            self.skipTest(str(exc))
+        host = '127.0.0.1'
+        with socket.socket() as sock:
+            sock.bind((host, 0))
+            port = sock.getsockname()[1]
+        acl = Path(__file__).resolve().parents[1] / 'src/scrub_nurse_robo/ros2_ws/mqtt_broker/acl.conf'
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / 'mosquitto.conf'
+            config.write_text(f'listener {port} {host}\nallow_anonymous true\nacl_file acl.conf\n')
+            (Path(directory) / 'acl.conf').write_bytes(acl.read_bytes())
+            child = subprocess.Popen([executable, '-c', config.name], cwd=directory,
+                                     creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            receiver = Receiver('auto', 8765)
+            receiver.set_discovery_key('test-key')
+            listener = EndpointListener(receiver, host, port).start()
+            done = threading.Event()
+            beacon = threading.Thread(target=announce, args=(done, host, port, host, 8765, 'test-key'))
+            beacon.start()
+            try:
+                self.wait_for(lambda: receiver.endpoint == host, timeout=12)
+            finally:
+                done.set()
+                beacon.join(3)
+                listener.close()
+                try:
+                    self.assertIsNone(child.poll(), 'Listener stopped an externally owned broker')
+                finally:
+                    child.terminate()
+                    child.wait(timeout=5)
 
     def test_unaligned_rgb_and_depth_preserve_native_dimensions(self):
         pub = Publisher()

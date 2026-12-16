@@ -25,11 +25,11 @@ Use the first three switches in any combination or select the dedicated voice la
 | `-NoSCOPE` | Keep camera capture and preview, but disable computer-vision inference, stage recognition, and tracking. |
 | `-VoiceOnly` | Run speech, recording and Scrub Nurse MQTT without the local robots, camera or managed broker. Requires LLM enabled and conflicts with `-NoLLM`. |
 
-Per-PC settings are in `config/flex-endo.example.json` and `config/scrub-nurse.example.json`. Copy the full flex-endo example to the ignored `config/flex-endo.local.json` to customize that PC; the launcher and app read the same profile. The integrated dashboard starts the local MQTT broker and automatically discovers [Scrub Nurse streams](src/utilities/scrub_stream/README.md#start-both-systems). After the [one-time Ubuntu setup](src/utilities/scrub_stream/README.md#ubuntu-deployment), the original ROS launch command starts the observer. See [Windows MQTT](src/utilities/mqtt_broker/README.md) for pairing and [Scrub Nurse](src/scrub_nurse_robo/README.md) for the separate Ubuntu source tree.
+Per-PC settings are in `config/flex-endo.example.json` and `config/scrub-nurse.example.json`. Copy the full flex-endo example to the ignored `config/flex-endo.local.json` to customize that PC; the launcher and app read the same profile. The integrated dashboard starts the local MQTT broker and automatically discovers [Scrub Nurse streams](src/utilities/scrub_stream/README.md#start-both-systems). After the [one-time Ubuntu setup](src/utilities/scrub_stream/README.md#ubuntu-deployment), the ROS launch command starts the observer. See [Windows MQTT](src/utilities/mqtt_broker/README.md) for pairing and [Scrub Nurse](src/scrub_nurse_robo/README.md) for the separate Ubuntu source tree.
 
 The profile's `flex_driver.feedback` may be `Planned`, `Encoder`, or `Simulated`. `Planned` and `Encoder` control physical Flex hardware; `Simulated` simulates Flex only—the UR5 remains physical unless `-NoFlexEndo` is used.
 
-Open the dashboard at [http://127.0.0.1:8080](http://127.0.0.1:8080). **INTERRUPT** (or the dashboard’s only shortcut, `I`) stops FlexEndo and requests a Scrub Nurse stop when online. **The supplied remote controller rejects STOP. Verify the remote robot separately.** Use **Ctrl+C** in the launcher terminal to end the local session.
+Open the dashboard at [http://127.0.0.1:8080](http://127.0.0.1:8080). **INTERRUPT** (or the dashboard’s only shortcut, `I`) stops FlexEndo and requests a Scrub Nurse stop when online. **Updated STOP opens the gripper after standstill. A held instrument may drop. The original controller rejects STOP. Verify the remote result separately.** Use **Ctrl+C** in the launcher terminal to end the local session.
 
 For [Voice Only](src/llm/README.md#voice-only), use a separate [broker](src/utilities/mqtt_broker/standalone/README.md) matching the profile. LISTEN starts off. Turning it on allows real remote commands. **INTERRUPT** or `I` requests remote Stop even with LISTEN off. Check the remote result separately. Turning LISTEN off or closing Voice Only does not send Stop.
 
@@ -38,8 +38,11 @@ For [Voice Only](src/llm/README.md#voice-only), use a separate [broker](src/util
 ```
 
 ### Ubuntu (Scrub-Nurse)
+
+Use the [updated workspace](src/scrub_nurse_robo/README.md#updated-workspace) after deployment review. This example selects MediaPipe. Test mode can move the arm.
+
 ```bash
-cd ~/CRF/src/scrub_nurse_robo/ros2_ws
+cd ~/CRF/src/scrub_nurse_robo/updated_ws
 
 source /opt/ros/humble/setup.bash
 source install/setup.bash
@@ -51,12 +54,14 @@ export SN_MQTT_PASSWORD="$(cat ~/CRF/config/scrub-nurse.mqtt.secret)"
 
 ros2 launch sn_bringup full_system.launch.py \
     robot_ip:=169.254.81.250 mqtt_host:=192.168.31.59 mqtt_port:=1883 \
-    start_mic:=false operation_mode:=test
+    start_mic:=false hand_backend:=mediapipe operation_mode:=test
 ```
 
 ## Recording
 
-Press **RECORD** to start a session recording and **STOP REC** to save it. Voice Only saves microphone audio and speech/MQTT events. Integrated recordings include camera frames, system state, commands, detections, console messages, performance readings, and microphone audio. When [Scrub Nurse streaming](src/utilities/scrub_stream/README.md) is enabled, RECORD also saves incoming observations, RGB and lossless depth. When ASR+LLM is enabled, voice recognition also maintains its separate archive under `logs/llm/archives/`.
+Press **RECORD** to start a session and **STOP REC** to save it. Integrated recordings include local camera frames, system state, commands and results, detections, console messages, performance readings, and microphone audio. The managed broker adds Scrub Nurse MQTT requests, replies, heartbeats, timing, and available telemetry. [WebSocket streams](src/utilities/scrub_stream/README.md) add observations, RGB, and lossless depth independently. Check [manifest.json](src/utilities/README.md#recording-and-replay) in the saved session for stream counts, gaps, and recorder drops.
+
+Voice Only saves microphone audio and speech/MQTT events. When ASR+LLM is enabled, voice recognition also maintains its separate archive under `logs/llm/archives/`.
 
 Run the standalone, read-only viewer from the repository root in the active `crf` environment, without starting the robot app:
 
@@ -64,4 +69,4 @@ Run the standalone, read-only viewer from the repository root in the active `crf
 python src/utilities/recording/server.py
 ```
 
-Open [http://127.0.0.1:8081/viewer](http://127.0.0.1:8081/viewer). The [integration plan](PLAN.md#3-p3-双机通信与集中录制) describes how flex-endo will record both PCs in one session.
+Open [http://127.0.0.1:8081/viewer](http://127.0.0.1:8081/viewer), select a session below the camera views and press **Load**. Flex-Endo, Scrub Nurse RGB and depth share the playback timeline. Use **Statistics** for the session overview and stream totals, **Console** for speech, tasks, logs and performance, and **Motion** for both arms and Flex bend and roll.

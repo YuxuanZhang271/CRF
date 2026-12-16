@@ -2,7 +2,11 @@
 
 本文规定 `scrub-nurse` 与 `flex-endo` 两个设备代理之间的 MQTT 报文，并记录双 PC 通信、录制和延迟测量的目标设计。
 
-> **实现状态：** 下文的双 PC 录制、通信代理拆分、遥测和延迟记录是计划，不代表当前代码已经实现。当前代码中的录制仍由 CRF 本地应用负责。
+记录和代理拆分的目标设计见下文。当前 Scrub Nurse 的报文以[网关协议](src/scrub_nurse_robo/ros2_ws/communication_protocol.md)为准。
+
+- 新版网关优先处理 [STOP](src/scrub_nurse_robo/ros2_ws/communication_protocol.md#stop)。**停稳后会松开夹爪，器械可能掉落。** Windows 须同时收到匹配的停稳和松爪回执才确认成功。原版控制器不支持 STOP。
+- Give 的递送请求用 `params.expectedTarget` 复核器械。WebUI、集成语音和独立控制台的 Give 在第一步传 `params.reuseHeld=true`，已持有同一器械时跳过抓取。详见[组合任务](src/scrub_nurse_robo/ros2_ws/communication_protocol.md#give)。
+- 新版网关可发布 `/device/scrub-nurse/v1/telemetry/state` 和 `/device/scrub-nurse/v1/telemetry/perception`。Windows 仪表盘通过[五路 WebSocket](src/utilities/scrub_stream/README.md)接收观察数据和 RGB-D 并在本机录制。心跳和遥测均不能代替任务回执。
 
 通信基于 MQTT Broker 与 Topic 订阅，不是 DDS。当前联调默认 Broker：同一局域网 `Xiaomi_94007` 上的 **192.168.31.216:1883**；每台 PC 实际连接地址以对应 `config/<Device>.local.json` 中的 MQTT 设置为准。每个设备连接或重连后立即发布心跳，之后每 30 秒发布一次。可先用 MQTTX 可视化测试。
 

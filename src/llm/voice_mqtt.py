@@ -10,7 +10,7 @@ import paho.mqtt.client as mqtt
 
 from utilities.mqtt_broker.presence import valid_heartbeat
 from utilities.mqtt_broker.protocol import TERMINAL_STATES, confirmed_grasp, confirmed_stop
-from utilities.mqtt_broker.session import DEVICE, PREFIX, STOP_TIMEOUT, parse_message
+from utilities.mqtt_broker.session import DEVICE, PREFIX, RELEASE_TIMEOUT, STOP_TIMEOUT, parse_message
 from utilities.runtime.events import record_event
 from .mapping import TOOLS, scrub_task
 from .service import LLMService
@@ -109,7 +109,7 @@ class VoiceCoordinator:
         if now >= self.peer_until:
             self.give_request = None
         if self.stop and not self.stop_unconfirmed and now >= self.stop_deadline:
-            self._unconfirmed('No stop confirmation within four seconds.')
+            self._unconfirmed('Stop confirmation timed out.')
         if self.pending and now >= self.deadline:
             self._unknown('No fresh response before timeout.')
 
@@ -190,7 +190,8 @@ class VoiceCoordinator:
             reason = 'Delivery withheld. Verify instrument and grasp confirmation.'
         else:
             try:
-                self.send({'action': 'deliver', 'target': None}, self.revision)
+                self.send({'action': 'deliver', 'target': None,
+                           'params': {'expectedTarget': cmd['body']['target']}}, self.revision)
                 return
             except (ValueError, RuntimeError, OSError) as exc:
                 reason = f'Delivery not confirmed. Check the remote controller. {exc}'
@@ -251,8 +252,10 @@ class VoiceCoordinator:
                     self.stop = None
                     self.stop_unconfirmed = False
                     self.invalidate()
+                elif state == 'RUNNING' and body.get('code') == 'RELEASING' and not self.stop_unconfirmed:
+                    self.stop_deadline = self.stop_next_query = time.monotonic() + RELEASE_TIMEOUT
                 elif state in TERMINAL_STATES or state == 'UNKNOWN':
-                    self._unconfirmed('Remote standstill not confirmed.')
+                    self._unconfirmed('Remote standstill or release not confirmed.')
                 return
             self.event_seq = seq
             if state in TERMINAL_STATES:

@@ -121,6 +121,7 @@
   // never poll the current machine or compare saved clocks to today's time.
   if (panel.dataset.playback === 'true') {
     window.addEventListener('recording-performance', event => {
+      updateLatency(event.detail.latency);
       const state = event.detail.state;
       if (!state) { clear('No performance sample at this time.'); return; }
       latest = state;

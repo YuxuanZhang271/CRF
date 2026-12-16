@@ -46,20 +46,38 @@ def observation(stream, body, sequence, stamp_ns, topic, frame=None, *, simulate
 
 def media(channel, image, sequence, stamp_ns, pair, camera, simulated=False, scale=.001, aligned=True):
     import cv2
+    import numpy as np
     rgb = channel == 'rgb'
+    if channel not in MEDIA:
+        raise ValueError('Invalid media channel')
+    if rgb and (image.ndim != 3 or image.shape[2] != 3 or image.dtype != np.uint8):
+        raise ValueError('Expected 8-bit BGR colour')
+    if not rgb and (image.ndim != 2 or image.dtype != np.uint16):
+        raise ValueError('Expected unsigned 16-bit depth')
+    if not rgb and (type(scale) not in (float, int) or not 0 < scale <= 1):
+        raise ValueError('Invalid depth scale')
+    height, width = image.shape[:2]
+    if not _dimensions(width, height):
+        raise ValueError('Invalid frame dimensions')
     ok, compressed = cv2.imencode('.jpg' if rgb else '.png', image,
         [cv2.IMWRITE_JPEG_QUALITY, 85] if rgb else [cv2.IMWRITE_PNG_COMPRESSION, 1])
     if not ok:
         raise ValueError('Image encoding failed')
-    height, width = image.shape[:2]
     header = encode(dict(schemaVersion=1, device='scrub-nurse', stream='camera.' + channel,
                          sequenceId=sequence, timestampNs=str(stamp_ns), pairId=str(pair),
                          cameraId=camera, encoding='jpeg' if rgb else 'png16', width=width, height=height,
                          simulated=simulated, aligned=aligned, depthScaleM=None if rgb else scale)).encode()
-    return struct.pack('!I', len(header)) + header + compressed.tobytes()
+    if len(header) > 4096 or 4 + len(header) + compressed.nbytes > MAX_FRAME:
+        raise ValueError('Frame too large')
+    return b''.join((struct.pack('!I', len(header)), header, memoryview(compressed)))
 
 
-def unpack(channel, message):
+def _dimensions(width, height):
+    return (type(width) is int and type(height) is int and 0 < width <= 4096
+            and 0 < height <= 4096 and width * height <= 4096 * 2160)
+
+
+def read_frame(channel, message):
     if not isinstance(message, bytes) or not 4 < len(message) <= MAX_FRAME:
         raise ValueError('Invalid media length')
     size, = struct.unpack_from('!I', message)
@@ -67,11 +85,20 @@ def unpack(channel, message):
         raise ValueError('Invalid metadata length')
     header = decode(message[4:4+size].decode())
     payload = message[4+size:]
-    return header, payload, preview(channel, header, payload)
+    return header, payload, _validate(channel, header, payload)
+
+
+def unpack(channel, message):
+    header, payload, depth = read_frame(channel, message)
+    return header, payload, payload if depth is None else depth_preview(depth, header['depthScaleM'])
 
 
 def preview(channel, meta, payload):
-    import cv2
+    depth = _validate(channel, meta, payload)
+    return payload if depth is None else depth_preview(depth, meta['depthScaleM'])
+
+
+def _validate(channel, meta, payload):
     import numpy as np
     from PIL import Image
     rgb = channel == 'rgb'
@@ -83,21 +110,35 @@ def preview(channel, meta, payload):
             or not isinstance(stamp, str) or not stamp.isascii() or not stamp.isdecimal() or len(stamp) > 20
             or not all(isinstance(meta.get(k), str) and meta[k] for k in ('cameraId', 'pairId'))
             or type(meta.get('sequenceId')) is not int or not 0 <= meta['sequenceId'] < 2**32
-            or any(type(meta.get(k)) is not int or not 0 < meta[k] <= 4096 for k in ('width', 'height'))
-            or meta['width'] * meta['height'] > 4096 * 2160):
+            or type(meta.get('aligned', True)) is not bool
+            or type(meta.get('simulated', False)) is not bool
+            or not _dimensions(meta.get('width'), meta.get('height'))):
         raise ValueError('Invalid image metadata')
-    with Image.open(io.BytesIO(payload), formats=['JPEG' if rgb else 'PNG']) as image:
-        if image.size != (meta['width'], meta['height']):
-            raise ValueError('Image dimensions disagree')
-        if rgb:
-            image.load()
-            return payload
-        if image.mode not in ('I;16', 'I;16B', 'I') or payload[24:26] != b'\x10\x00':
-            raise ValueError('Expected unsigned 16-bit grayscale depth')
-        depth = np.asarray(image)
     scale = meta.get('depthScaleM')
-    if type(scale) not in (float, int) or not 0 < scale <= 1:
+    if not rgb and (type(scale) not in (float, int) or not 0 < scale <= 1):
         raise ValueError('Invalid depth scale')
+    # Pillow can decode the last scanline even when the PNG trailer is missing.
+    if not rgb and not payload.endswith(bytes.fromhex('00000000 49454e44 ae426082')):
+        raise ValueError('Incomplete depth PNG')
+    try:
+        with Image.open(io.BytesIO(payload), formats=['JPEG' if rgb else 'PNG']) as image:
+            if image.size != (meta['width'], meta['height']):
+                raise ValueError('Image dimensions disagree')
+            if rgb:
+                image.load()
+                return None
+            if image.mode not in ('I;16', 'I;16B', 'I') or payload[24:26] != b'\x10\x00':
+                raise ValueError('Expected unsigned 16-bit grayscale depth')
+            image.verify()  # Check PNG chunk CRCs before recording or displaying it.
+        with Image.open(io.BytesIO(payload), formats=['PNG']) as image:
+            return np.asarray(image, dtype=np.uint16)
+    except (Image.DecompressionBombError, struct.error) as exc:
+        raise ValueError('Malformed image') from exc
+
+
+def depth_preview(depth, scale):
+    import cv2
+    import numpy as np
     # Fixed 0–2 m palette for display only. The original PNG is archived intact.
     values = np.minimum(depth.astype(np.float32) * (scale * 127.5), 255).astype(np.uint8)
     colors = cv2.applyColorMap(255 - values, cv2.COLORMAP_TURBO)

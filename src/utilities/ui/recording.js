@@ -6,10 +6,11 @@
   let playRevision = 0, starting = false, clockStart = 0, clockCursor = 0, lastDraw = 0, lastPerformance = '';
   const audio = new window.RecordingAudio(error => { pause(); $('audio-status').textContent=error.message; });
   let lastState;
-  const logIds = ['speech', 'events', 'mqtt-events'];
+  const logIds = ['speech', 'events'];
   const format = t => `${Math.floor(t/60)}:${(t%60).toFixed(2).padStart(5,'0')}`;
+  const streams = new window.RecordingStreams(json);
   async function json(url) {
-    const response = await fetch(url, {signal: AbortSignal.timeout(20000)});
+    const response = await fetch(url, {signal: AbortSignal.timeout(60000)});
     const value = await response.json(); if (!response.ok) throw new Error(value.error); return value;
   }
   function at(rows, t) {
@@ -30,71 +31,21 @@
     }
   }
 
-  function chip(id, status) {
-    const node = $(id);
-    node.querySelector('dd').textContent = status?.label ?? '—';
-    node.dataset.tone = status?.tone || '';
-    node.title = status?.title || '';
-  }
-
   function remoteReadings(remote) {
-    const streams = remote?.telemetry || {};
-    const arm = streams['robot.state'], grip = streams['robot.gripper'];
-    const tools = streams['perception.instrument'], hand = streams['perception.hand'];
-    const feedback = arm?.stale ? 'STALE' : arm?.body?.status;
-    const simulated = Object.values(streams).some(sample => sample.simulated);
-    const task = remote?.task, stop = remote?.stop;
-    const age = seconds => Number.isFinite(seconds) ? seconds.toFixed(2) + ' s' : null;
+    const arm = remote?.telemetry?.['robot.state'];
+    const task = remote?.task;
     const join = (...fields) => fields.filter(Boolean).join(' · ') || null;
-    const gateway = remote?.connection;
-    chip('replay-gateway', {label: gateway, tone: gateway === 'Online' ? 'ok' : gateway ? 'warning' : ''});
-    $('feedback-panel').hidden = !Object.keys(streams).length;
-    $('mqtt-panel').hidden = !data?.counts.mqtt;
-    $('remote-status').dataset.level = simulated ? 'warning' : '';
-    $('remote-status').textContent = simulated ? 'Includes simulated telemetry.' :
-      remote ? 'Values and ages at the recorded sample.' :
-      data?.counts.mqtt ? 'MQTT events only. No recorded arm feedback.' : 'No Scrub-Nurse sample at this time.';
-    const summary = remote ? [
-      ['Gateway', gateway], ['Arm feedback', join(arm?.simulated && 'SIM', feedback || 'Unavailable')],
+    readings('remote-summary', remote ? [
+      ['Gateway', remote.connection],
+      ['Arm feedback', join(arm?.simulated && 'SIM', arm?.stale ? 'STALE' : arm?.body?.status || 'Unavailable')],
       ['Task', join(task?.index, task?.target, task?.state)],
-      ['Remote STOP', stop?.state]
-    ] : [];
-    readings('remote-summary', !remote && data?.counts.mqtt ? [['MQTT events in session', data.counts.mqtt]] : summary);
-    readings('remote-task', remote ? [
-      ...summary, ['Heartbeat age', age(remote.heartbeat_age_s)], ['Event gaps', remote.event_gaps],
-      ['Task result', join(task?.code, task?.outcome, task?.message)],
-      ['STOP message', stop?.message]
-    ] : []);
-    $('remote-task').hidden = !remote;
-    if ($('feedback-panel').hidden) return;
-
-    const joints = feedback === 'OK' ? arm.body : null;
-    const number = value => Number.isFinite(value) ? value.toFixed(3) : '—';
-    const counts = tools?.body?.counts;
-    readings('remote-arm', [
-      ['Sample age', age(arm?.age_s)],
-      ...(joints ? Array.from({length: 6}, (_, i) => [`J${i+1}`,
-        `${number(joints.positionRad?.[i])} rad · ${number(joints.velocityRadS?.[i])} rad/s`]) : []),
-      ['Gripper', join(grip?.body?.command, grip?.body?.state)], ['Gripper age', age(grip?.age_s)]
-    ]);
-    readings('remote-perception', [
-      ['Detection', tools?.body?.status],
-      ['Instruments', counts ? Object.entries(counts).map(([name, n]) =>
-        name.replaceAll('_', ' ') + ' × ' + n).join(', ') || 'None' : null],
-      ['Detection age', age(tools?.age_s)],
-      ['Hand', hand?.stale ? 'STALE' : hand?.body && join(hand.body.visible ? 'Visible' : 'Not visible', hand.body.phase)],
-      ['Hand age', age(hand?.age_s)]
-    ]);
+      ['Remote STOP', remote.stop?.state]
+    ] : data?.counts.mqtt ? [['MQTT events in session', data.counts.mqtt]] : []);
   }
 
   function showState(state) {
     const robot = state?.robot, flex = robot?.flex_hardware, task = robot?.task;
     const chips = robot && Object.keys(robot).length ? systemStatus(robot) : {};
-    chip('replay-arm', chips['arm-status']);
-    chip('replay-flex', chips['flex-connection']);
-    chip('replay-motion', chips['motion-status']);
-    chip('replay-task', task && taskStatus(task));
-    chip('replay-llm', state?.llm && speechStatus(state.llm));
     readings('state', chips['arm-status'] ? [
       ['Task', task ? `${dashboardIndex(task.id)} · ${task.name}` : null], ['Phase', task?.phase],
       ['Arm', chips['arm-status'].label], ['Flex', chips['flex-connection'].label],
@@ -112,7 +63,7 @@
     $('load').disabled=!result.sessions.length;
     $('notice').textContent=result.sessions.length ? 'Select Load to inspect a recording.' : 'No recordings found in the configured directory.';
   }
-  async function loadWindow() {
+  async function loadWindow(reloadStreams = false) {
     if(!session) return;
     if(loading) { windowPending=true; return; }
     loading=true; const token=generation;
@@ -120,20 +71,29 @@
       const start=Math.max(0,Math.floor(cursor/30)*30-15);
       const result=await json(`/api/viewer/window?session=${encodeURIComponent(session)}&start=${start}&duration=60`);
       if(token!==generation) return;
-      data=result; windowStart=start; duration=result.duration_s; $('seek').max=String(duration); $('seek').disabled=false; $('play').disabled=false;
+      data=result;
+      data.camera = result.frames.map(frame => [frame.time, frame]);
+      windowStart=start; duration=result.duration_s; $('seek').max=String(duration); $('seek').disabled=false; $('play').disabled=false;
+      if (reloadStreams) streams.load(session).then(() => {
+        if (token === generation) { lastPerformance = ''; draw(); }
+      });
       $('mute-audio').disabled=!result.has_audio;
       $('raw-camera').disabled=!result.counts.camera_frame;
-      if(!playing && !starting) $('audio-status').textContent=result.has_audio?'Microphone audio follows playback automatically. Gaps play as silence.':'No microphone audio in this recording.';
+      if(!playing && !starting) $('audio-status').textContent='';
       const counts = result.counts;
       readings('summary', [
         ['Duration', format(duration)], ['Session', result.ended ? 'Saved' : 'Incomplete / live'],
         ['Camera frames', counts.camera_frame || 0], ['State samples', counts.state || 0],
         ['Task events', counts.task || 0], ['Speech events', counts.llm || 0],
         ...(counts.mqtt ? [['MQTT events', counts.mqtt]] : []),
+        ...(counts.mqtt_data ? [['MQTT samples', counts.mqtt_data]] : []),
+        ...(counts.scrub_data ? [['Socket samples', counts.scrub_data]] : []),
+        ...(counts.transport_gap ? [['Gap events', counts.transport_gap]] : []),
         ...(counts.scrub_frame ? [['Scrub-Nurse frames', counts.scrub_frame]] : []),
         ['Invalid lines', result.invalid], ['Dropped records', Object.values(result.dropped).reduce((a,b)=>a+b,0)]
       ]);
-      $('notice').textContent=`Loaded · ${session}`;
+      $('notice').textContent='Loaded';
+      $('sessions').title=session;
       lastEvents=null; draw();
     } catch(error) { $('notice').textContent=error.message; pause(); }
     finally { loading=false; if(windowPending){windowPending=false;loadWindow();} }
@@ -155,12 +115,13 @@
       }
       if(token!==playRevision)return;
       clockCursor=cursor;clockStart=performance.now();playing=true;starting=false;
-      $('audio-status').textContent=data.has_audio?'Microphone audio synchronized · gaps play as silence.':'No microphone audio in this recording.';
+      $('audio-status').textContent='';
       if(cursor<windowStart||cursor>windowStart+50)loadWindow();
     }catch(error){if(token===playRevision){pause();$('audio-status').textContent=error.message;}}
   }
   async function load() {
     pause(); audio.reset(); generation++; session=$('sessions').value; cursor=0; data=null; frameIndex=null;
+    streams.reset();
     lastPerformance='';window.dispatchEvent(new CustomEvent('recording-performance',{detail:{state:null,history:[]}}));
     nextFrame=null; lastState=undefined; showState(null); drawScrubFrames();
     for(const id of [...logIds,'summary']) $(id).replaceChildren();
@@ -169,25 +130,74 @@
     $('raw-camera').disabled=true;
     $('frame').removeAttribute('src'); $('no-frame').hidden=false;
     $('no-frame').textContent='No frame at this time';
-    for (const id of ['joints','flex','tendons']) $(id).width=0;
+    for (const canvas of document.querySelectorAll('#motion canvas')) {
+      canvas.width = 0;
+      delete canvas.dataset.plot;
+    }
     $('play').disabled=true; $('seek').disabled=true; $('mute-audio').disabled=true; $('notice').textContent='Loading recording index…';
     while(loading) await new Promise(resolve=>setTimeout(resolve,40));
-    await loadWindow();
+    await loadWindow(true);
   }
-  function plot(id,title,series) {
-    const canvas=$(id), ctx=canvas.getContext('2d'), ratio=window.devicePixelRatio||1;
-    const width=canvas.clientWidth, height=canvas.clientHeight||160; canvas.width=width*ratio; canvas.height=height*ratio; ctx.scale(ratio,ratio);
-    const style=getComputedStyle(document.documentElement), fg=style.getPropertyValue('--dim'), edge=style.getPropertyValue('--edge');
-    const colors=['--indigo','--amber','--teal','--sky','--red','--text'].map(key=>style.getPropertyValue(key));
-    const values=series.flatMap(s=>s.values.map(v=>v[1])).filter(Number.isFinite);
-    let low=values.length?Math.min(...values):0, high=values.length?Math.max(...values):1;
-    if(high-low<.1){low-=1;high+=1;} const pad=(high-low)*.08; low-=pad;high+=pad;
-    const x=t=>45+(width-60)*(t-windowStart)/60, y=v=>height-24-(height-72)*(v-low)/(high-low);
-    ctx.font='11px '+style.getPropertyValue('--ui');ctx.fillStyle=fg;ctx.fillText(title,5,13);
-    for(let i=0;i<3;i++){const v=low+(high-low)*i/2;ctx.fillText(v.toFixed(1),0,y(v)+4);ctx.strokeStyle=edge;ctx.beginPath();ctx.moveTo(43,y(v));ctx.lineTo(width-10,y(v));ctx.stroke();}
-    series.forEach((s,i)=>{ctx.strokeStyle=colors[i%colors.length];ctx.beginPath();let open=false;for(const [t,v]of s.values){if(!Number.isFinite(v)){open=false;continue;}if(!open){ctx.moveTo(x(t),y(v));open=true;}else ctx.lineTo(x(t),y(v));}ctx.stroke();ctx.fillStyle=colors[i%colors.length];ctx.fillText(s.name,45+i*(width-50)/series.length,30);});
-    ctx.strokeStyle=colors[0];ctx.setLineDash([3,3]);ctx.beginPath();ctx.moveTo(x(cursor),38);ctx.lineTo(x(cursor),height-24);ctx.stroke();ctx.setLineDash([]);
-    ctx.fillStyle=fg;ctx.fillText(format(windowStart),45,height-5);ctx.fillText(format(windowStart+60),width-65,height-5);
+  function plot(id, series) {
+    const canvas = $(id);
+    const width = canvas.clientWidth, height = canvas.clientHeight;
+    const ratio = window.devicePixelRatio || 1;
+    const end = Math.min(windowStart + 60, duration);
+    const x = t => 45 + (width - 60) * (t - windowStart) / Math.max(.001, end - windowStart);
+    const panel = canvas.parentElement;
+    // Only the cursor moves between playback window, layout and theme changes.
+    panel.style.setProperty('--cursor-left', (canvas.offsetLeft + x(cursor)) + 'px');
+    const signature = [width, height, ratio, document.documentElement.dataset.theme].join('/');
+    if (series.rendered === signature) return;
+    series.rendered = signature;
+    canvas.width = width * ratio;
+    canvas.height = height * ratio;
+    const ctx = canvas.getContext('2d');
+    ctx.scale(ratio, ratio);
+    const style = getComputedStyle(document.documentElement);
+    const fg = style.getPropertyValue('--dim'), edge = style.getPropertyValue('--edge');
+    const colors = ['--indigo','--amber','--teal','--sky','--red','--text'].map(key => style.getPropertyValue(key));
+    const values = series.flatMap(s => s.values.filter(([t]) => t >= windowStart).map(([,v]) => v)).filter(Number.isFinite);
+    ctx.font = '11px ' + style.getPropertyValue('--ui');
+    ctx.fillStyle = fg;
+    if (!values.length) {
+      delete canvas.dataset.plot;
+      ctx.fillText('No motion samples in this window', 5, height / 2);
+      return;
+    }
+    canvas.dataset.plot = 'true';
+    panel.style.setProperty('--cursor-top', (canvas.offsetTop + 22) + 'px');
+    let low = Math.min(...values), high = Math.max(...values);
+    if (high - low < .1) { low -= 1; high += 1; }
+    const pad = (high - low) * .08;
+    low -= pad;
+    high += pad;
+    const y = v => height - 24 - (height - 56) * (v - low) / (high - low);
+    for (let i = 0; i < 3; i++) {
+      const v = low + (high - low) * i / 2;
+      ctx.fillText(v.toFixed(1), 0, y(v) + 4);
+      ctx.strokeStyle = edge;
+      ctx.beginPath();
+      ctx.moveTo(43, y(v));
+      ctx.lineTo(width - 10, y(v));
+      ctx.stroke();
+    }
+    series.forEach(({name, values}, i) => {
+      ctx.strokeStyle = ctx.fillStyle = colors[i];
+      ctx.fillText(name, 45 + i * (width - 50) / series.length, 14);
+      ctx.beginPath();
+      let last = null;
+      for (const [t, v] of values) {
+        if (t < windowStart || !Number.isFinite(v)) { last = null; continue; }
+        if (last === null || t - last > .5) ctx.moveTo(x(t), y(v));
+        else ctx.lineTo(x(t), y(v));
+        last = t;
+      }
+      ctx.stroke();
+    });
+    ctx.fillStyle = fg;
+    ctx.fillText(format(windowStart), 45, height - 5);
+    ctx.fillText(format(end), width - 65, height - 5);
   }
   function showFrame(index) {
     nextFrame=index;
@@ -199,6 +209,7 @@
     image.src=`/api/viewer/frame?session=${encodeURIComponent(session)}&index=${index}&raw=${$('raw-camera').checked?1:0}`;
   }
   function events() {
+    if ($('console').hidden) return;
     const visible=data.events.filter(e=>e.time<=cursor), signature=visible.map(e=>`${e.time}:${e.kind}:${e.data.sequence||''}`).join('|');
     if(signature===lastEvents)return;lastEvents=signature;
     for(const id of logIds) $(id).replaceChildren();
@@ -210,55 +221,66 @@
         if(e.slots){node.dataset.command=String(e.resolved||e.command==='Y');node.append(document.createTextNode(' '+JSON.stringify(e.slots)));}
         $('speech').append(node);
       } else {
-        if(event.kind==='mqtt') $('mqtt-events').append(node.cloneNode(true));
         $('events').append(node);
       }
     }
     for(const id of logIds)$(id).scrollTop=$(id).scrollHeight;
   }
   function drawMotion() {
-    const value=(s,key,index)=>{const r=s.robot||{},f=r.flex_hardware||{};if(key==='bend')return f.bend??r.flex_theta_total_deg;if(key==='roll')return f.roll??(Number.isFinite(r.flex_base_yaw)?r.flex_base_yaw*180/Math.PI:null);if(key==='tendon'){const t=f.tendons??r.tendons;return Array.isArray(t)?t[index]:t?.[['R','G','B','Y'][index]]?.[0];}return r[key]?.[index];};
-    const series=(name,key,index)=>({name,values:data.states.map(([t,s])=>[t,value(s,key,index)])});
-    plot('joints','UR5 · degrees',Array.from({length:6},(_,i)=>series(`J${i+1}`,'joints_deg',i)));
-    plot('flex','Flex · degrees',[series('bend','bend'),series('roll','roll')]);
-    plot('tendons','Tendons · mm',Array.from({length:4},(_,i)=>series(`T${i+1}`,'tendon',i)));
+    if (!data.traces) {
+      const local = data.states.map(([t, state]) => [t, state.robot || {}]);
+      const jointSeries = (rows, scale) => Array.from({length: 6}, (_, i) => ({
+        name: 'J' + (i + 1),
+        values: rows.map(([t, angles]) => [t, Number.isFinite(angles?.[i]) ? angles[i] * scale : null])
+      }));
+      // Older recordings may only contain sampled remote feedback.
+      const remote = data.scrub_arm?.length ? data.scrub_arm : data.states.map(([t, state]) => {
+        const arm = state.scrub_nurse?.telemetry?.['robot.state'];
+        return [t, !arm?.stale && arm?.body?.status === 'OK' ? arm.body.positionRad : null];
+      });
+      data.traces = {
+        joints: jointSeries(local.map(([t,r]) => [t, r.joints_received === false ? null : r.joints_deg]), 1),
+        flex: [
+          {name:'Bend', values:local.map(([t,r]) => [t, r.flex_hardware?.bend ?? r.flex_theta_total_deg])},
+          {name:'Roll', values:local.map(([t,r]) => [t, r.flex_hardware?.roll ??
+            (Number.isFinite(r.flex_base_yaw) ? r.flex_base_yaw * 180 / Math.PI : null)])}
+        ],
+        'scrub-joints': jointSeries(remote, 180 / Math.PI)
+      };
+    }
+    for (const [id, series] of Object.entries(data.traces)) plot(id, series);
   }
+
   function drawScrubFrames() {
-    const visible = !$('scrub').hidden && Boolean(data?.counts.scrub_frame);
-    $('scrub-media').hidden = !visible;
     for (const channel of ['rgb', 'depth']) {
-      const img = $('replay-' + channel);
-      const frame = visible ? at(data[channel] || [], cursor) : null;
-      const label = $('replay-' + channel + '-label');
+      const img = $('replay-' + channel), label = $('replay-' + channel + '-label');
+      const empty = $(channel + '-empty');
+      const frame = at(data?.[channel] || [], cursor);
       if (!frame || cursor - frame.time > 1) {
         img.onload = img.onerror = null;
         img.hidden = true;
         img.removeAttribute('src');
-        label.removeAttribute('title');
-        label.textContent = channel.toUpperCase() + ' unavailable';
+        label.textContent = '';
+        empty.textContent = data ? 'No frame at this time' : 'No recording loaded';
         continue;
       }
       const url = '/api/viewer/scrub?session=' + encodeURIComponent(session) +
         '&channel=' + channel + '&index=' + frame.index;
-      if (img.getAttribute('src') === url) continue;
-      // Bound requests during playback, but let a paused seek supersede a pending frame.
-      if (!img.complete && playing) continue;
+      if (img.getAttribute('src') === url || (!img.complete && playing)) continue;
       if (!playing) {
         img.hidden = true;
-        label.textContent = channel.toUpperCase() + ' loading…';
-        label.removeAttribute('title');
+        empty.textContent = 'Loading…';
+        label.textContent = '';
       }
       img.onload = () => {
         img.hidden = false;
-        label.textContent = (frame.simulated ? 'SIM · ' : '') + channel.toUpperCase() + ' · ' + format(frame.time);
-        label.title = 'Pair ' + frame.pair;
+        label.textContent = (frame.simulated ? 'SIM · ' : '') + format(frame.time);
         if (!playing) drawScrubFrames();
       };
       img.onerror = () => {
         img.hidden = true;
-        label.textContent = channel.toUpperCase() + ' unavailable';
-        label.removeAttribute('title');
-        if (!playing) drawScrubFrames();
+        empty.textContent = 'Frame unavailable';
+        label.textContent = '';
       };
       img.src = url;
     }
@@ -276,20 +298,21 @@
     const latest=at(data.performance||[],cursor);
     const row=[...(data.performance||[])].reverse().find(([t])=>t<=cursor);
     const valid=latest?.status==='ready' && Number.isFinite(latest.sample_age_s) && row && cursor-row[0]+latest.sample_age_s<=5;
-    const signature=`${valid}:${row?.[0]}:${windowStart}`;
+    const latency = streams.latency(cursor);
+    const signature=`${valid}:${row?.[0]}:${windowStart}:${latency.length}:${latency.at(-1)?.ms}`;
     if(signature!==lastPerformance){
       lastPerformance=signature;
-      window.dispatchEvent(new CustomEvent('recording-performance',{detail:{state:valid?latest:null,
+      window.dispatchEvent(new CustomEvent('recording-performance',{detail:{state:valid?latest:null,latency,
         history:history.filter(([,s])=>s.status==='ready' && s.sample_age_s<=5).map(([,s])=>s)}}));
     }
     if (!$('motion').hidden) drawMotion();
-    const frame=at(data.frames.map(f=>[f.time,f]),cursor);
+    const frame=at(data.camera,cursor);
     if(frame)showFrame(frame.index);else {
       $('frame').removeAttribute('src'); $('no-frame').hidden=false;
       $('no-frame').textContent=data.counts.camera_frame ? 'No frame at this time' : 'No camera frames recorded';
       frameIndex=null; nextFrame=null;
     }
-    const yolo=at(data.yolo,cursor);$('frame-status').textContent=frame?`Frame ${frame.index} · ${format(frame.time)} · ${yolo?.detections?.length??0} detections`: '';
+    $('frame-status').textContent = frame ? `#${frame.index} · ${format(frame.time)}` : '';
     events();
   }
   function tick(now) {
@@ -303,12 +326,11 @@
         item.setAttribute('aria-pressed', String(item === button));
         $(item.getAttribute('aria-controls')).hidden = item !== button;
       }
-      drawScrubFrames();
-      if (data && !$('motion').hidden) drawMotion();
-      $('mqtt-events').scrollTop = $('mqtt-events').scrollHeight;
+      draw();
+      if (!$('console').hidden) for (const id of logIds) $(id).scrollTop = $(id).scrollHeight;
     });
   }
-  $('load').addEventListener('click',load);$('refresh').addEventListener('click',async()=>{try{await sessions();if(session)await loadWindow();}catch(e){$('notice').textContent=e.message;}});
+  $('load').addEventListener('click',load);$('refresh').addEventListener('click',async()=>{try{await sessions();if(session)await loadWindow(true);}catch(e){$('notice').textContent=e.message;}});
   $('play').addEventListener('click',()=>{if(playing||starting){pause();draw();}else play();});
   let resumeAfterSeek=false;
   $('seek').addEventListener('input',()=>{resumeAfterSeek=resumeAfterSeek||playing||starting;pause();cursor=Number($('seek').value);if(cursor<windowStart||cursor>windowStart+55)loadWindow();else draw();});

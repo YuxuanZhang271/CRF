@@ -25,9 +25,9 @@ const participants = {
 };
 const peerCards = document.querySelectorAll(".peer-state");
 const presenceLabels = {waiting: "等待心跳", online: "在线", offline: "离线", unknown: "状态未知"};
-const receivers = {response: "上位机 / 控制台", heartbeat: "Broker"};
+const receivers = {telemetry: "上位机 / 控制台", response: "上位机 / 控制台", heartbeat: "Broker"};
 const badges = {
-  Command: ["指令", "command"], Query: ["查询", "query"], Error: ["错误", "error"],
+  Data: ["遥测", "heartbeat"], Command: ["指令", "command"], Query: ["查询", "query"], Error: ["错误", "error"],
   Heartbeat: ["心跳", "heartbeat"],
   ACCEPTED: ["已受理", "accepted"], RUNNING: ["执行中", "running"],
   SUCCEEDED: ["已完成", "succeeded"], REJECTED: ["已拒绝", "rejected"],
@@ -171,6 +171,10 @@ function renderLatest(entries) {
         || entry.sequenceId !== latest.sequenceId || entry.action !== latest.action) continue;
     if (entry.eventSeq > latest.eventSeq) {
       latest.eventSeq = entry.eventSeq;
+      if (latest.action === "stop" && !latest.releasing && entry.state === "RUNNING" && entry.code === "RELEASING") {
+        latest.releasing = true;
+        latest.deadline = performance.now() + 12000;
+      }
       latest.status = latest.action === "stop" && entry.state === "SUCCEEDED"
         && (entry.code !== "OK" || !entry.stopConfirmed) ? "UNKNOWN" : entry.state;
     }
@@ -216,11 +220,11 @@ function renderData(snapshot) {
   function show(id, label, sample, value) {
     const sim = sample?.data?.source?.kind === "simulator";
     byId(id).textContent = (sim ? "SIM · " : "") + label + " · " + (sample
-      ? (sample.stale ? "已过期" : value) + " · " + clock.format(sample.time)
+      ? (sample.stale ? "已过期" : value) + " · " + clock.format(sample.time) + " · " + (sample.transport || "WebSocket")
       : "等待上报");
   }
   show("robot-state", "关节反馈", robot, robot?.body.status);
-  show("gripper-state", "夹爪", gripper, gripper?.body.command + " / " + gripper?.body.state);
+  show("gripper-state", "夹爪", gripper, (gripper?.body.command || "—") + " / " + gripper?.body.state);
   const counts = Object.entries(tools?.body.counts || {}).map(([name, n]) => toolLabel(name) + " × " + n);
   show("instrument-state", "器械", tools, tools?.body.status === "OK"
     ? counts.join("、") || "未检测到" : tools?.body.status);
@@ -229,7 +233,11 @@ function renderData(snapshot) {
 
   const chain = snapshot.chain;
   state.scrubBlocked = Boolean(snapshot.stopPending || chain?.active);
-  byId("stop-warning").hidden = !snapshot.stopPending;
+  const warning = byId("stop-warning");
+  warning.hidden = !snapshot.stopPending;
+  warning.textContent = snapshot.stopStatus === "RELEASING" ? "正在等待松爪确认，其他动作已锁定。" :
+    snapshot.stopStatus === "UNKNOWN" ? "停止结果待核实。连接后仅查询原请求，其他动作仍锁定。" :
+    "尚未确认停稳和松爪，请单独核实机械臂状态。";
   byId("chain").hidden = !chain;
   if (chain) {
     byId("chain").textContent = "递送＋" + toolLabel(chain.target) + " · " + chain.message;

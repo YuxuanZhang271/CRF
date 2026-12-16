@@ -1,5 +1,5 @@
 """Bounded, latest-only fan-out for independent WebSocket subscribers."""
-from collections import Counter
+from collections import Counter, deque
 from http import HTTPStatus
 import hmac
 import ipaddress
@@ -34,13 +34,33 @@ class Publisher:
             raise ValueError('Invalid ' + stream)
         self._put(stream, raw)
 
-    def images(self, color, depth, color_ns, depth_ns, camera='camera1', scale=.001, *, aligned=True):
+    def images(self, color, depth, color_ns, depth_ns, camera='camera1', scale=.001, *,
+               aligned=True, executor=None):
+        # A single producer owns the encoder. Don't expose half a pair on failure.
+        if aligned and color.shape[:2] != depth.shape[:2]:
+            raise ValueError('Aligned depth must match colour resolution')
         pair = str(color_ns)
-        for name, image, stamp in [('rgb', color, color_ns), ('depth', depth, depth_ns)]:
-            packet = media(name, image, self.sequence[name] % 2**32, stamp, pair, camera, self.simulated, scale, aligned)
-            if len(packet) > MAX_FRAME:
-                raise ValueError('Frame too large')
-            self._put(name, packet)
+
+        def packet(channel, image, stamp):
+            return media(channel, image, self.sequence[channel] % 2**32, stamp, pair, camera,
+                         self.simulated, scale, aligned)
+
+        if executor is None:
+            rgb = packet('rgb', color, color_ns)
+            png = packet('depth', depth, depth_ns)
+        else:
+            # Both OpenCV codecs release the GIL. Bound work to one pair in flight.
+            pending = executor.submit(packet, 'depth', depth, depth_ns)
+            try:
+                rgb = packet('rgb', color, color_ns)
+            finally:
+                png = pending.result()
+        with self.changed:
+            created = time.monotonic()
+            for name, message in (('rgb', rgb), ('depth', png)):
+                self.sequence[name] += 1
+                self.latest[name] = self.sequence[name], message, created
+            self.changed.notify_all()
 
     def serve(self, bind, port, *, token=None):
         from websockets.sync.server import serve
@@ -63,14 +83,24 @@ class Publisher:
         channel = PATHS[ws.request.path]
         streams = (channel,) if channel in MEDIA else CHANNELS[channel]
         sent = Counter()
+        in_flight = deque()
         try:
             while not self.done.is_set() and ws.close_code is None:
+                # A Pong follows the previous frame on the same TCP connection.
+                # Wait before sampling latest, outside the shared producer lock.
+                if len(in_flight) >= 2:
+                    if not in_flight[0].wait(.1):
+                        continue
+                    in_flight.popleft()
                 with self.changed:
-                    self.changed.wait_for(lambda: any(self.sequence[k] > sent[k] for k in streams), .5)
+                    self.changed.wait_for(lambda: self.done.is_set() or
+                                          any(self.sequence[k] > sent[k] for k in streams), .5)
                     batch = [(k, self.latest[k]) for k in streams if self.sequence[k] > sent[k]]
                 for key, (seq, message, created) in batch:
                     sent[key] = seq
                     if key == 'camera.calibration' or time.monotonic() - created < 1:
                         ws.send(message)
+                        if channel in MEDIA:
+                            in_flight.append(ws.ping())
         except ConnectionClosed:
             pass

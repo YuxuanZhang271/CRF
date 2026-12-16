@@ -1,4 +1,5 @@
 """Passive Ubuntu ROS 2 observer. Never sends ROS commands or starts drivers."""
+from concurrent.futures import ThreadPoolExecutor
 import ipaddress
 import math
 from queue import Empty, Queue
@@ -6,6 +7,7 @@ import threading
 import time
 
 from .publisher import Publisher
+from .telemetry import HAND_PHASES
 from .wire import JOINTS, decode
 
 
@@ -115,7 +117,7 @@ def observe(node, pub):
 
     def hand():
         phase = latest.get('phase')
-        if phase not in ('WAITING_HAND', 'TRACKING', 'PAUSED', 'RELEASING', 'MOVING_TO_START'):
+        if phase not in HAND_PHASES:
             return
         msg, visibility = fresh('hand'), fresh('visible')
         visible = bool(visibility and visibility.data and msg and msg.header.frame_id == 'world'
@@ -177,6 +179,10 @@ def observe(node, pub):
     node.pairs.registerCallback(enqueue)
 
     def encode_pairs():
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix='depth-encoder') as executor:
+            encode_pending(executor)
+
+    def encode_pending(executor):
         bridge = CvBridge()
         start, count = time.monotonic(), 0
         while not pub.done.is_set():
@@ -192,7 +198,7 @@ def observe(node, pub):
                     raise ValueError('Aligned depth must match colour resolution')
                 ns = stamp_ns(rgb)
                 pub.images(bridge.imgmsg_to_cv2(rgb, 'bgr8'), bridge.imgmsg_to_cv2(z, 'passthrough'),
-                           ns, stamp_ns(z), camera, aligned=aligned)
+                           ns, stamp_ns(z), camera, aligned=aligned, executor=executor)
                 count += 1
                 end = time.monotonic()
                 if end - start >= 1:

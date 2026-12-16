@@ -66,7 +66,7 @@ FlexEndo 是 session、Broker 和录制的所有者；Scrub Nurse 发布本机�
 |---|---|---|
 | `heartbeat` | Scrub Nurse → FlexEndo | 在线心跳，QoS 0。 |
 | `response` | Scrub Nurse → FlexEndo | `Response` / `Error`，按 request ID、sequence ID、action 和 event sequence 关联，QoS 1。 |
-| `command` | FlexEndo → Scrub Nurse | Reset、Grasp、Deliver，以及目前尚不受远端执行的 STOP 请求，QoS 1。 |
+| `command` | FlexEndo → Scrub Nurse | Reset、Grasp、Deliver，以及原版控制器不支持的 STOP 请求，QoS 1。 |
 | `query` | FlexEndo → Scrub Nurse | 恢复已发送请求的最新状态，不执行动作，QoS 1。 |
 
 ### 3.3 集中录制、回放与时延
@@ -161,7 +161,7 @@ FlexEndo 是 session、Broker 和录制的所有者；Scrub Nurse 发布本机�
 | 1 Reset · FlexEndo（默认） | 本机 ID 12 | 不发送 | — |
 | 1 Reset · ScrubNurse | 仅远端复位 | `move_to_startup_pose` | `null` |
 | 17 Grab | 选择器械后单独抓取 | `grasp` | 器械标识 |
-| 18 Give | 后端串联抓取与递送 | 第一步 `grasp`，第二步 `deliver` | 第一步器械标识，第二步 `null` |
+| 18 Give | 后端核对持械或抓取，再递送 | 第一步 `grasp`（`reuseHeld=true`），第二步 `deliver`（`expectedTarget`） | 第一步器械标识，第二步 `null` |
 
 远端 Reset/Grab/Give 由 WebUI 通过 `POST /api/scrub-nurse/task` 请求，或由已开启 LISTEN 的集成语音服务请求。两者共用 `TaskCoordinator.select_scrub`，仅由 MQTT 工作线程发包。快捷键和回放不能派发这些动作。白名单、握手、revision、多窗口和在途请求由后端重复校验。支持的器械为 `clip`、`curved_grasper`、`forceps`、`gauze`、`laparoscopic_scissors`、`mayo_scissors`、`needle_holder`、`straight_grasper`。
 
@@ -169,7 +169,7 @@ FlexEndo 是 session、Broker 和录制的所有者；Scrub Nurse 发布本机�
 
 `sn_control_node_mag.py` 的 MQTT 入口分别接受 `move_to_startup_pose`、`grasp` 和 `deliver`，不把 Give 转为单个 `give` 或 `grasp_and_deliver` 命令。
 
-1. `grasp` 匹配回包只有在 `SUCCEEDED`、`result.target` 与请求一致且 `gripConfirmation=ACTUATOR_ACK` 时，才可进入第二步。该字段代表执行器回执，不代表传感器确认持械；PUBACK 或 `ACCEPTED` 不能触发递送。
+1. Give 通过 `grasp.params.reuseHeld=true` 请求控制器核对持械或抓取。仅当回包为 `SUCCEEDED / OK`、`result.target` 与请求一致且 `gripConfirmation` 为 `ACTUATOR_ACK`、`TOOL_CONFIRMED` 或本次明确请求复用的 `HELD_RECORD` 时，才可进入第二步。持械记录和执行器回执均不能证明传感器已确认持械。PUBACK 或 `ACCEPTED` 不能触发递送。
 2. `deliver` 使用新 UUID、新序号和新时间戳。分别保留抓取和递送结果；`RELEASED`、`ARRIVED_HOLDING`、`ARRIVED_NO_RELEASE` 语义不得混淆。
 3. 任一步失败、取消、超时、断线或结果未知时禁止自动衔接。恢复查询及迟到回包不得恢复递送；抓取成功后递送失败要提示可能仍持械，不自动重新抓取。
 
@@ -224,7 +224,9 @@ FlexEndo 是 session、Broker 和录制的所有者；Scrub Nurse 发布本机�
 
 ### 4.5 TODO · Scrub Nurse Task 0 STOP 实现
 
-Windows 端已独立排队并发送 STOP；Scrub Nurse 端还不能接收并安全执行它。现有网关只有一个普通 `inflight` 操作时可能回 `BUSY`，控制节点的 MQTT action allowlist 不包含 `stop`。本项必须由可部署的 Scrub Nurse 团队实现，并同步更新协议/ACL 和集成测试。
+> **部署差异待评审。** [更新层](src/scrub_nurse_robo/README.md#updated-workspace)已加入优先 STOP。它在确认停稳后请求松爪，器械可能掉落，与下方原计划的保持夹爪要求冲突。以下保留原验收目标。未经评审和独立硬件验收，不能视作满足该目标。新版报文详见[协议](src/scrub_nurse_robo/ros2_ws/communication_protocol.md#stop)。
+
+原版系统中，Windows 端已独立排队并发送 STOP；Scrub Nurse 端还不能接收并安全执行它。现有网关只有一个普通 `inflight` 操作时可能回 `BUSY`，控制节点的 MQTT action allowlist 不包含 `stop`。本项必须由可部署的 Scrub Nurse 团队实现，并同步更新协议/ACL 和集成测试。
 
 - [ ] **网关优先接收。** 让 `action=stop,target=null` 走独立高优先级路径，可在 Reset/Grasp/Deliver 在途时接受，不因普通 `inflight` 返回 `BUSY`。STOP 使用独立 request ID/sequence/event sequence；重复 request ID 幂等，不重复触发有害动作，并能按原请求 Query。
 - [ ] **连接控制器取消。** 在 Scrub Nurse coordinator 中屏蔽未发送的后续任务（尤其 Give 的递送步骤）；取消所有活动的 MoveIt/trajectory 目标，调用现有 grasp/delivery stop 入口和底层机器人 stop/hold 接口。保留任务与 goal ID，管理迟到的 Goal acceptance/result，避免旧 callback 恢复运动。

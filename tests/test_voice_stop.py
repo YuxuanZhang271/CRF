@@ -152,7 +152,10 @@ class VoiceStop(unittest.IsolatedAsyncioTestCase):
                 remote.pump(self.publish)
                 self.assertEqual(len(self.sent), 1)
                 request = self.sent[0]
-                self.assertEqual(request['body'], dict(action=action, target=tool))
+                expected = dict(action=action, target=tool)
+                if index == 18:
+                    expected['params'] = {'reuseHeld': True}
+                self.assertEqual(request['body'], expected)
                 remote.receive(RESPONSE, dict(type='Response', data=request['data'],
                     sequenceId=request['sequenceId'], body=dict(action=action, eventSeq=1,
                     state='SUCCEEDED', code='OK', message='', result=dict(
@@ -160,7 +163,8 @@ class VoiceStop(unittest.IsolatedAsyncioTestCase):
                 remote.pump(self.publish)
                 self.assertEqual(len(self.sent), 2 if index == 18 else 1)
                 if index == 18:
-                    self.assertEqual(self.sent[-1]['body'], dict(action='deliver', target=None))
+                    self.assertEqual(self.sent[-1]['body'], dict(action='deliver', target=None,
+                                                               params={'expectedTarget': 'forceps'}))
                     self.assertNotEqual(self.sent[-1]['data']['requestId'], request['data']['requestId'])
 
     async def test_busy_remote_cannot_become_eligible_mid_utterance(self):

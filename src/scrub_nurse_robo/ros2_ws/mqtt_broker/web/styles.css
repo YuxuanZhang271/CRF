@@ -391,3 +391,9 @@ pre {
   .details { min-height: 36px; padding-inline: 10px; }
   .empty { inset: 0; }
 }
+
+.latest p { overflow-wrap: anywhere; }
+#stop-warning { color: #91382f; }
+.primary.halt { background: #ad3029; color: white; font-weight: 700; }
+.primary.halt:hover:not(:disabled) { background: #89221e; }
+#chain { border-left: 3px solid #087767; padding-left: 10px; color: #075649; }

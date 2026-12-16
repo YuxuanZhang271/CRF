@@ -118,6 +118,8 @@ function streamPreview(channel, frame, status, instruments) {
       ' · #' + frame.sequenceId + (channel === 'depth' ? (frame.aligned === false ? ' · Raw' : ' · Aligned') + ' · 0–2 m' : '');
   };
   image.onerror = () => {
+    if (previewKeys[channel] !== frame.timestampNs) return;
+    previewKeys[channel] = null;
     if (channel === 'rgb') renderScrubBoxes(null);
     image.hidden = true;
     label.textContent = 'Frame unavailable';
@@ -139,7 +141,8 @@ async function pollStreams() {
       streamSamples['perception.instrument']);
   }
   const summary = document.getElementById('sn-stream-summary');
-  const simulated = Object.values(streamSamples).some(s => s.data.source.kind === 'simulator');
+  const simulated = Object.values(streamSamples).some(s => s.data.source.kind === 'simulator') ||
+    Object.values(snapshot.frames || {}).some(frame => frame.simulated);
   const socket = socketStatus(snapshot);
   renderChip('socket-status', socket);
   const online = socket.online;
@@ -156,6 +159,9 @@ async function pollStreams() {
     const values = [
       ...(snapshot.endpoint ? [['Observer', snapshot.endpoint.host + ' · TCP ' + snapshot.endpoint.port]] : []),
       ...Object.entries(snapshot.errors || {}),
+      ...Object.entries(snapshot.imageStats || {}).map(([channel, stats]) => [
+        channel.toUpperCase(), stats.received + ' received · ' + stats.gaps + ' missing · ' + stats.rejected + ' rejected'
+      ]),
       ['Camera', number(camera?.fps, ' fps')], ['RGB-D offset', number(camera?.syncMs, ' ms')],
       ['Replaced pairs', camera?.dropped ?? '—'], ['Encode', number(camera?.encodeMs, ' ms')],
       ['Inference', number(metrics?.inferenceMs, ' ms')], ['Speed scaling', number(scaling == null ? null : scaling * 100, '%')],
@@ -164,7 +170,7 @@ async function pollStreams() {
     ];
     document.getElementById('sn-stream-metrics').textContent = values.map(([k,v]) => k + '  ' + v).join('\n');
     document.getElementById('sn-stream-info').textContent = JSON.stringify(
-      {channels, frames: snapshot.frames, samples: streamSamples}, null, 2);
+      {channels, frames: snapshot.frames, imageStats: snapshot.imageStats, samples: streamSamples}, null, 2);
   }
   if (!sessionStopped) setTimeout(pollStreams, online ? 50 : 1000);
 }
@@ -228,7 +234,8 @@ function renderScrub(state) {
   if (stop) {
     const pending = ['QUEUED', 'PENDING', 'ACCEPTED', 'RUNNING'].includes(stop.state);
     stopLine.dataset.level = pending ? 'warning' : stop.state === 'SUCCEEDED' ? 'success' : 'error';
-    stopLine.textContent = stop.state === 'SUCCEEDED' ? 'Remote STOP acknowledged by controller.' :
+    stopLine.textContent = stop.state === 'SUCCEEDED' ? 'Remote STOP acknowledged. Standstill and gripper release confirmed.' :
+      stop.state === 'RUNNING' && stop.code === 'RELEASING' ? 'Remote STOP unconfirmed · Awaiting gripper release.' :
       ['Remote STOP unconfirmed', stop.state, stop.message].filter(Boolean).join(' · ');
   }
   const result = document.getElementById('scrub-result');
@@ -236,12 +243,14 @@ function renderScrub(state) {
   if (!task) {
     result.textContent = online ? 'Gateway online · ' + (feedback || 'Arm feedback unavailable') : detail;
   } else {
-    const step = task.index !== 18 ? '' : task.step === 1 ? 'Grab 1/2' : 'Deliver 2/2';
+    const step = task.index !== 18 ? '' : task.step === 1 ? 'Check or grab 1/2' :
+      task.grip_confirmation === 'HELD_RECORD' ? 'Grab skipped · Deliver 2/2' : 'Deliver 2/2';
     const outcome = {RELEASED:'Released', ARRIVED_HOLDING:'Still holding',
       ARRIVED_NO_RELEASE:'Test arrival, no release'}[task.outcome];
     const held = task.step === 2 && ['FAILED','REJECTED','UNKNOWN','CANCELED'].includes(task.state);
     result.textContent = [task.index, task.target, step, task.state, outcome,
-      task.code !== 'OK' && task.code, task.message, held && 'Check held instrument',
+      task.code !== 'OK' && task.code, task.message, task.held_target && 'Holding ' + task.held_target,
+      held && 'Check held instrument',
       !online && detail].filter(Boolean).join(' · ');
     result.dataset.level = state.task_busy ? 'warning' : task.state === 'SUCCEEDED' ? 'success' : 'error';
   }

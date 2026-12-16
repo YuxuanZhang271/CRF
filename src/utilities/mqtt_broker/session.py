@@ -6,6 +6,7 @@ from threading import Event, RLock
 import time
 from uuid import uuid4
 
+from ..runtime.events import record_event
 from .presence import valid_heartbeat
 from .protocol import MAX_PACKET_BYTES, TERMINAL_STATES, confirmed_grasp, confirmed_stop, unique_object
 
@@ -20,6 +21,7 @@ TOOLS = ('clip', 'curved_grasper', 'forceps', 'gauze', 'laparoscopic_scissors',
 OUTCOMES = {'RELEASED', 'ARRIVED_HOLDING', 'ARRIVED_NO_RELEASE'}
 TTL_MS = 5000
 STOP_TIMEOUT = 4
+RELEASE_TIMEOUT = 12  # Gateway allows 11 seconds for release after standstill.
 FIRST_REPLY_S = 6
 EXECUTION_S = 120
 
@@ -47,6 +49,8 @@ class RemoteTasks:
     def __init__(self, interval=30, clock=time.monotonic):
         self.lock = RLock()
         self.clock = clock
+        self.recorder = None
+        self.generation = 0
         self.timeout = 3 * interval
         self.connection = 'Starting'
         self.reason = ''
@@ -82,12 +86,20 @@ class RemoteTasks:
                 self._end_stop('UNKNOWN', 'Connection lost')
             self._lost('Connection lost. Check the remote robot.')
             self.connection, self.reason = state, reason
+            if state == 'Waiting':
+                self.generation += 1
+            self._record_link()
+
+    def _record_link(self):
+        record_event(self.recorder, 'mqtt', dict(client='control', event='link',
+                     state=self.connection, reason=self.reason, generation=self.generation))
 
     def _expire(self):
         now = self.clock()
         if self.heartbeat is not None and now - self.heartbeat >= self.timeout:
             self._lost('Heartbeat expired.')
             self.connection = 'Offline'
+            self._record_link()
         if not self.stop_done.is_set() and now >= self.stop_deadline:
             self._end_stop('UNKNOWN', 'No confirmation before timeout')
         if self.pending and self.task['state'] != 'UNKNOWN' and now >= self.deadline:
@@ -184,6 +196,7 @@ class RemoteTasks:
                 or not isinstance(body.get('result'), dict)
                 or not isinstance(state, str) or state not in TERMINAL_STATES | {'ACCEPTED', 'RUNNING', 'UNKNOWN'}):
             return
+        self._response_gap(self.stop_id, seq - self.stop_event_seq - 1)
         self.stop_event_seq = seq
         if confirmed_stop(body):
             self.stop_id = None
@@ -191,11 +204,18 @@ class RemoteTasks:
             self._end_stop('SUCCEEDED', message)
         elif not self.stop_done.is_set():
             if state in ('ACCEPTED', 'RUNNING'):
-                self.stop_status.update(state=state, message=message)
+                self.stop_status.update(state=state, message=message, code=code)
+                if state == 'RUNNING' and code == 'RELEASING':
+                    self.stop_deadline = self.stop_query_at = self.clock() + RELEASE_TIMEOUT
             elif state == 'SUCCEEDED':
-                self._end_stop('UNKNOWN', 'Missing standstill confirmation')
+                self._end_stop('UNKNOWN', 'Missing standstill or release confirmation')
             else:
                 self._end_stop(state, code)
+
+    def _response_gap(self, request_id, missing):
+        if missing:
+            record_event(self.recorder, 'transport_gap', dict(transport='MQTT', stream='response',
+                         request_id=request_id, missing=missing, generation=self.generation))
 
     def pump(self, publish):
         """Called only in the MQTT loop. publish enqueues a packet without waiting for ACK."""
@@ -235,6 +255,11 @@ class RemoteTasks:
                 self.sent = now
                 self.deadline = now + FIRST_REPLY_S
                 kind, topic, body = 'Command', COMMAND, {'action': action, 'target': target}
+                if action == 'grasp' and self.task['index'] == 18:
+                    # Only the controller knows whether a matching tool is still held.
+                    body['params'] = {'reuseHeld': True}
+                elif action == 'deliver':
+                    body['params'] = {'expectedTarget': self.task['target']}
             elif self.pending and self.task['state'] == 'UNKNOWN' and now >= self.query_at:
                 kind, topic, body = 'Query', QUERY, {}
                 self.query_at = now + 10
@@ -281,6 +306,7 @@ class RemoteTasks:
                     or not isinstance(state, str) or state not in TERMINAL_STATES | {'ACCEPTED', 'RUNNING', 'UNKNOWN'}):
                 return
             # Count missing task response events within each correlated request.
+            self._response_gap(self.pending, seq - self.event_seq - 1)
             self.event_gaps += seq - self.event_seq - 1
             self.event_seq = seq
             if self.task['state'] == 'PENDING' and state in ('ACCEPTED', 'REJECTED'):
@@ -297,6 +323,8 @@ class RemoteTasks:
     def _sample(self):
         now = self.clock()
         self.samples.append((now, round((now - self.sent) * 1000, 2)))
+        record_event(self.recorder, 'mqtt', dict(client='control', event='first_reply',
+                     request_id=self.pending, ms=self.samples[-1][1], generation=self.generation))
 
     def _finish(self, body):
         state, result = body['state'], body['result']
@@ -304,17 +332,21 @@ class RemoteTasks:
         self.pending = None
         task['duration_s'] = round(self.clock() - self.task_started, 2)
         if state != 'SUCCEEDED':
+            if (state == 'REJECTED' and body['code'] == 'PRECONDITION_FAILED'
+                    and result.get('heldTarget') in TOOLS):
+                task['held_target'] = result['heldTarget']
             task['continue_give'] = False
             return
         if task['action'] == 'grasp':
-            if not confirmed_grasp(body, task['target']):
+            if not confirmed_grasp(body, task['target'], reuse_held=task['index'] == 18):
                 task.update(state='FAILED', message='Unexpected grasp result. Verify instrument.')
             elif task['continue_give']:
                 del task['duration_s']
-                task.update(step=2, state='QUEUED', grasp_request_id=task['request_id'])
+                task.update(step=2, state='QUEUED', grasp_request_id=task['request_id'],
+                            grip_confirmation=result['gripConfirmation'])
                 self.deadline = self.clock() + TTL_MS / 1000
             elif task['index'] == 18:
-                task.update(state='CANCELED', message='Grasp succeeded. Delivery withheld.')
+                task.update(state='CANCELED', message='Instrument confirmed. Delivery withheld.')
         elif task['action'] == 'deliver':
             outcome = result.get('outcome')
             if isinstance(outcome, str) and outcome in OUTCOMES:

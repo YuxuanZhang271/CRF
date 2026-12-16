@@ -1,10 +1,41 @@
-# Scrub Nurse source snapshot
+# Scrub Nurse on Ubuntu
 
-[ros2_ws/src](ros2_ws/src/) contains the original Ubuntu ROS 2 package sources from the supplied workspace at revision `326c2d7411f2f398a33a4fa9ab102518c72f3d3b`. The source copy is preserved as supplied. The upstream [gateway guide](ros2_ws/src/sn_mqtt/README.md) describes that independent system.
+[ros2_ws/src](ros2_ws/src/) is the original ROS 2 snapshot at revision `326c2d7411f2f398a33a4fa9ab102518c72f3d3b`. [updates/src](updates/src/) contains the 191 added or changed package files from the CRF-scrub-nurse archive marked `99a4f1de25c9a24cb0d74fc0fd939989a382b761`, including the previously omitted detector Python modules and YAML. [prepare_workspace.py](prepare_workspace.py) combines them into a separate ignored `updated_ws` with the same source layout. Windows does not import the ROS packages. Keep site credentials, vendor binaries and checkpoints local.
 
-The Windows app does not import, install, build or test this tree. Its [MQTT broker and client](../utilities/mqtt_broker/README.md) live under utilities. The Windows [protocol and task plan](../../PLAN.md#4-webui-任务与-mqtt-v1) defines the local integration, including the STOP request unsupported by the original controller.
+**Review before hardware deployment.** The [updated STOP](ros2_ws/communication_protocol.md#stop) requests gripper release after standstill even without a recorded grasp. A held instrument may drop. This differs from the earlier hold requirement in [PLAN.md](../../PLAN.md). The original controller rejects STOP. A local acknowledgement cannot verify the remote result.
 
-Git excludes generated caches, simulator state, vendor binaries and WheelTec files containing local application IDs. A Git checkout alone does not include every site-specific file in the supplied workspace.
+## Updated workspace
+
+Use a complete checkout on Ubuntu. Put `hand_landmarker.task` and `yolo26-obbpose-cadaver.pt` in `models/scrub-nurse/` at the repository root. The update's RTMPose-M default additionally needs `rtmdet.onnx`, `rtmpose.onnx` there and [RTMPose dependencies](ros2_ws/requirements-rtmpose.txt). For the existing MediaPipe setup use `hand_backend:=mediapipe` as in the [launcher example](../../README.md#ubuntu-scrub-nurse). See [hand tracking](ros2_ws/HAND_TRACKING_USAGE.md) for device options.
+
+From the repository root, prepare a new workspace before building. The helper copies the available hand checkpoints into the generated package. It refuses to overwrite an existing workspace. Preserve that directory separately before preparing another revision. Make persistent source changes in the update layer.
+
+```bash
+python3 src/scrub_nurse_robo/prepare_workspace.py
+cd src/scrub_nurse_robo/updated_ws
+export SN_WORKSPACE_DIR="$PWD"
+source /opt/ros/humble/setup.bash
+```
+
+Use the [vision](ros2_ws/requirements-vision.txt) and [streaming](ros2_ws/requirements-streaming.txt) dependencies in the ROS environment. For the no-microphone build, keep the bundled UR packages together and include `wheeltec_mic_msg`. The bundled controllers include cancellation handling.
+
+```bash
+CMAKE_BUILD_PARALLEL_LEVEL=3 MAKEFLAGS=-j3 colcon build \
+  --parallel-workers 3 --packages-ignore wheeltec_mic_aiui \
+  --packages-select ur_dashboard_msgs ur_controllers ur_robot_driver \
+  wheeltec_mic_msg sn_data sn_control_interfaces sn_description sn_endeffectors \
+  sn_moveit sn_execution sn_hand_detect sn_detection sn_control sn_mqtt \
+  arduino_ros2 sn_bringup --cmake-args -DBUILD_TESTING=OFF
+source install/setup.bash
+ros2 pkg prefix ur_controllers
+ros2 launch sn_bringup full_system.launch.py start_mic:=false --show-args
+```
+
+Check that the prefix points inside `updated_ws/install`. Use the [updated gateway](updates/src/sn_mqtt/README.md) and controller together. The launch file starts a single observer when `start_stream:=true` (default in this checkout). Skip `install_streaming.py` for this workspace. The [pairing guide](../utilities/scrub_stream/README.md#pairing-and-discovery) covers discovery and static addresses.
+
+## Original workspace only
+
+The remainder describes the preserved deployment. Its controller lacks the new STOP and guarded delivery support. Use the legacy installer only with that launch file.
 
 ## Integrated streaming
 

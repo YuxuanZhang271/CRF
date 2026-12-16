@@ -4,7 +4,8 @@ import json
 from threading import Event, Thread
 import time
 
-from ..scrub_stream.discovery import TOPIC as ENDPOINT
+from ..runtime.events import record_event
+from ..scrub_stream.discovery import TOPIC as ENDPOINT, stream_key
 from .broker import broker
 from .session import HEARTBEAT, RESPONSE, TTL_MS, RemoteTasks, parse_message
 
@@ -14,6 +15,7 @@ class ScrubNurse(RemoteTasks):
         super().__init__(interval)
         self.address = host, port
         self.streams = None
+        self.recording_client = None
         self.options = {'allow_anonymous': allow_anonymous}
         if state_dir is not None:
             self.options['state_dir'] = state_dir
@@ -36,14 +38,23 @@ class ScrubNurse(RemoteTasks):
         try:
             import paho.mqtt.client as mqtt
             with broker(*self.address, **self.options) as (child, password):
-                while not self.stop.is_set():
-                    if child.poll() is not None:
-                        raise RuntimeError(f'Mosquitto exited ({child.returncode}). Check bind address and port.')
-                    try:
-                        self._connect(mqtt, child, password)
-                    except (OSError, RuntimeError) as error:
-                        self.link('Reconnecting', str(error))
-                        self.stop.wait(.5)
+                def recording_client():
+                    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, protocol=mqtt.MQTTv5)
+                    client.username_pw_set('flex-endo', password)
+                    return client
+
+                self.recording_client = recording_client
+                try:
+                    while not self.stop.is_set():
+                        if child.poll() is not None:
+                            raise RuntimeError(f'Mosquitto exited ({child.returncode}). Check bind address and port.')
+                        try:
+                            self._connect(mqtt, child, password)
+                        except (OSError, RuntimeError) as error:
+                            self.link('Reconnecting', str(error))
+                            self.stop.wait(.5)
+                finally:
+                    self.recording_client = None
             self.link('Closed')
         except Exception as error:
             # MQTT startup failure must not take down local control or preview.
@@ -73,34 +84,69 @@ class ScrubNurse(RemoteTasks):
             self.link('Waiting')
 
         def received(client, userdata, message):
+            meta = dict(client='control', direction='rx', topic=message.topic,
+                        generation=self.generation, received_monotonic_s=time.monotonic(),
+                        qos=message.qos, mid=message.mid, retain=message.retain,
+                        duplicate=message.dup, wire_bytes=len(message.payload))
             if message.retain or (message.topic == HEARTBEAT and len(message.payload) > 1024):
+                record_event(self.recorder, 'mqtt', dict(meta, event='rejected'))
                 return
             if message.topic == ENDPOINT:
-                if self.streams is not None:
-                    self.streams.discover(message.payload)
+                receiver = self.streams
+                address = None
+                if receiver is not None:
+                    # The first managed start can provision the secret after receiver startup.
+                    if not receiver.key:
+                        try:
+                            receiver.set_discovery_key(stream_key())
+                        except (OSError, ValueError):
+                            record_event(self.recorder, 'mqtt', dict(meta, event='discovery unavailable'))
+                            return
+                    receiver.discover(message.payload)
+                    address = receiver.endpoint
+                record_event(self.recorder, 'mqtt', dict(meta, event='discovery', current_host=address))
                 return
             packet = parse_message(message.payload)
             if not packet:
+                record_event(self.recorder, 'mqtt', dict(meta, event='invalid'))
                 return
             correlation = getattr(message.properties, 'CorrelationData', None)
             if correlation is not None:
                 key = packet['data'].get('requestId')
                 if not isinstance(key, str) or key.encode() != correlation:
+                    record_event(self.recorder, 'mqtt', dict(meta, event='correlation mismatch'))
                     return
+            record_event(self.recorder, 'mqtt', dict(meta, packet=packet))
             self.receive(message.topic, packet)
+
+        pending_acks = {}
+
+        def published(client, userdata, mid, reason, props):
+            record_event(self.recorder, 'mqtt', dict(client='control', event='PUBACK', mid=mid,
+                         generation=self.generation, reason=str(reason), request_id=pending_acks.pop(mid, None)))
 
         def publish(topic, request):
             props = mqtt.Properties(mqtt.PacketTypes.PUBLISH)
             props.ResponseTopic = RESPONSE
             props.CorrelationData = request['data']['requestId'].encode()
             props.MessageExpiryInterval = TTL_MS // 1000
-            result = client.publish(topic, json.dumps(request), qos=1, retain=False, properties=props)
+            meta = dict(client='control', direction='tx', topic=topic, packet=request,
+                        generation=self.generation, qos=1, retain=False, response_topic=RESPONSE,
+                        expiry_s=props.MessageExpiryInterval)
+            try:
+                result = client.publish(topic, json.dumps(request), qos=1, retain=False, properties=props)
+            except Exception:
+                record_event(self.recorder, 'mqtt', dict(meta, event='publish failed'))
+                raise
+            record_event(self.recorder, 'mqtt', dict(meta, mid=result.mid, rc=int(result.rc)))
             if result.rc != mqtt.MQTT_ERR_SUCCESS:
                 raise RuntimeError('MQTT publish failed.')
+            pending_acks[result.mid] = request['data']['requestId']
 
         client.on_connect = connected
         client.on_subscribe = subscribed
         client.on_message = received
+        client.on_publish = published
         try:
             client.connect(*self.address, keepalive=15, clean_start=True)
             deadline = time.monotonic() + 5

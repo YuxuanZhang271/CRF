@@ -15,13 +15,22 @@ function panel() {
     assert.ok(html.includes('id="' + id + '"'));
     return elements[id] ??= {dataset: {}, addEventListener() {}, querySelector() { return this; }};
   }
-  const document = {getElementById, querySelectorAll: () => []};
-  const context = vm.createContext({document, manualControlsLocked: () => false,
-    freedriveBusy: false, freedrivePending: false});
+  const buttons = {};
+  for (const [, index, label] of html.matchAll(/data-scrub="(\d+)"[^>]*><span>\d+<\/span> (\w+)<\/button>/g)) {
+    buttons[label] = {dataset: {scrub: index}, setAttribute() {}, addEventListener(name, fn) { this[name] = fn; }};
+  }
+  const sent = [];
+  const document = {getElementById, querySelectorAll: selector => selector === '[data-scrub]' ? Object.values(buttons) : []};
+  const context = vm.createContext({document, manualControlsLocked: () => false, AbortSignal,
+    freedriveBusy: false, freedrivePending: false, fetch: async (url, options) => {
+      assert.equal(url, '/api/scrub-nurse/task');
+      sent.push(JSON.parse(options.body));
+      return {ok: true, json: async () => ({ok: true})};
+    }});
   vm.runInContext(statusScript, context);
   // Run the dashboard's remote controls without starting its camera or HTTP polling.
-  vm.runInContext(js.slice(js.indexOf('const scrubTool ='), js.indexOf('async function submitScrub')), context);
-  return {render: context.renderScrub, elements};
+  vm.runInContext(js.slice(js.indexOf('const scrubTool ='), js.indexOf('function manualControlsLocked()')), context);
+  return {render: context.renderScrub, elements, buttons, sent};
 }
 
 test('stream diagnostics display the endpoint and clear failures after reconnection', async () => {
@@ -48,6 +57,19 @@ test('stream diagnostics display the endpoint and clear failures after reconnect
   assert.equal(elements['sn-rgb-status'].textContent, 'Waiting for frames');
   assert.equal(elements['socket-status'].textContent, 'Connected');
   assert.doesNotMatch(elements['socket-status'].title, /timed out/);
+  snapshot.frames = {rgb: {timestampNs: '123', simulated: true}};
+  snapshot.imageStats = {rgb: {received: 8, gaps: 2, rejected: 1}};
+  elements['sn-rgb'].complete = true;
+  context.performance = performance;
+  await context.pollStreams();
+  assert.match(elements['sn-stream-summary'].textContent, /SIM/);
+  assert.match(elements['sn-stream-metrics'].textContent, /8 received .*2 missing .*1 rejected/);
+  assert.equal(elements['sn-rgb'].src, '/api/scrub-nurse/rgb?stamp=123');
+  elements['sn-rgb'].onload();
+  assert.equal(elements['sn-rgb'].hidden, false);
+  snapshot.frames = {};
+  await context.pollStreams();
+  assert.equal(elements['sn-rgb'].hidden, true);
 });
 
 test('Socket distinguishes discovery, partial connections, disabled streaming and failed polling', () => {
@@ -64,6 +86,32 @@ test('Socket distinguishes discovery, partial connections, disabled streaming an
   assert.equal(partial.label, 'Partial 4/5');
   assert.equal(partial.tone, 'warning');
   assert.match(partial.title, /depth · Disconnected/);
+});
+
+test('dashboard Give submits task 18 alone or after Grab and displays the controller decision', async () => {
+  for (const afterGrab of [false, true]) {
+    const {render, elements, buttons, sent} = panel();
+    const target = 'needle_holder';
+    elements['scrub-tool'].value = target;
+    const online = {connection: 'Online', revision: 'start'};
+    render(online);
+    if (afterGrab) {
+      await buttons.Grab.click();
+      assert.deepEqual(sent[0], {index: 17, target, revision: 'start'});
+      render({...online, revision: 'next', task: {index: 17, target, state: 'SUCCEEDED'}});
+    }
+    await buttons.Give.click();
+    assert.deepEqual(sent.at(-1), {index: 18, target, revision: afterGrab ? 'next' : 'start'});
+    const task = {index: 18, target, state: 'RUNNING', step: 1};
+    render({...online, task});
+    const result = elements['scrub-result'];
+    assert.match(result.textContent, /18 .*Check or grab/);
+    render({...online, task: {...task, step: 2, grip_confirmation: afterGrab ? 'HELD_RECORD' : 'ACTUATOR_ACK'}});
+    assert.match(result.textContent, /Deliver 2\/2/);
+    assert.equal(result.textContent.includes('Grab skipped'), afterGrab);
+    render({...online, task: {...task, state: 'REJECTED', code: 'PRECONDITION_FAILED', held_target: 'clip'}});
+    assert.match(result.textContent, /Holding clip/);
+  }
 });
 
 test('a pending STOP locks new commands without reactivating a finished action', () => {
@@ -83,6 +131,8 @@ test('remote refusal and acknowledgement are distinct from ongoing task feedback
   assert.equal(elements['scrub-stop'].dataset.level, 'error');
   assert.match(elements['scrub-stop'].textContent, /unconfirmed.*BUSY/);
   assert.equal(elements['scrub-motion'].textContent, 'RUNNING');
+  render({...state, stop: {state: 'RUNNING', code: 'RELEASING'}});
+  assert.match(elements['scrub-stop'].textContent, /unconfirmed.*release/);
   render({...state, stop: {state: 'SUCCEEDED'}});
   assert.match(elements['scrub-stop'].textContent, /acknowledged/);
   assert.equal(elements['scrub-tool'].disabled, true);
@@ -119,6 +169,16 @@ test('live telemetry updates existing panels and stale or missing feedback clear
   assert.equal(value('ack'), '—');
 });
 
+test('both standalone launchers serve the same controls and telemetry filters', () => {
+  const paths = ['utilities/mqtt_broker/standalone', 'scrub_nurse_robo/ros2_ws/mqtt_broker'];
+  for (const file of ['console.js', 'index.html', 'styles.css']) {
+    const [a, b] = paths.map(dir => fs.readFileSync(path.join(__dirname, '../src', dir, 'web', file),
+      'utf8').replaceAll('\r\n', '\n'));
+    assert.equal(a, b);
+    if (file === 'index.html') assert.match(a, /option value="telemetry"/);
+  }
+});
+
 test('standalone Give targets the instrument and STOP always addresses scrub-nurse', async () => {
   const web = path.join(__dirname, '../src/utilities/mqtt_broker/standalone/web');
   const html = fs.readFileSync(path.join(web, 'index.html'), 'utf8');
@@ -129,8 +189,9 @@ test('standalone Give targets the instrument and STOP always addresses scrub-nur
     return elements[id] ??= {value: '', classList: {toggle() {}}, addEventListener() {}};
   }
   const sent = [];
+  let now = 0;
   const context = vm.createContext({document: {getElementById, querySelectorAll: () => []},
-    performance, fetch: async (url, options) => {
+    performance: {now: () => now}, fetch: async (url, options) => {
       const command = JSON.parse(options.body);
       sent.push(command);
       return {ok: true, json: async () => ({status: 'PENDING', packet: {Device: command.device,
@@ -151,8 +212,8 @@ test('standalone Give targets the instrument and STOP always addresses scrub-nur
   assert.deepEqual(sent[0], {device: 'scrub-nurse', action: 'give', target: 'forceps'});
   context.renderData({chain: {grasp: 'id1', current: 'new', sequence: 5, step: 'deliver',
     active: true, target: 'forceps', message: 'delivering'}, samples: {
-    'perception.instrument': {time: 100, body: {status: 'OK', counts: {clip: 2}}}}});
-  assert.match(elements['instrument-state'].textContent, /clip × 2/);
+    'perception.instrument': {time: 100, transport: 'MQTT', body: {status: 'OK', counts: {clip: 2}}}}});
+  assert.match(elements['instrument-state'].textContent, /clip × 2.*MQTT/);
   assert.equal(elements['latest-id'].textContent, 'new');
   assert.equal(elements.send.disabled, true);
   elements.device.value = 'arm-02';
@@ -160,9 +221,20 @@ test('standalone Give targets the instrument and STOP always addresses scrub-nur
   assert.deepEqual(sent[1], {device: 'scrub-nurse', action: 'stop', target: null});
   const entry = {device: 'scrub-nurse', packetDevice: 'scrub-nurse', requestId: 'id2', action: 'stop',
     channel: 'response', type: 'Response', sequenceId: 2, eventSeq: 1, state: 'SUCCEEDED', code: 'OK'};
-  context.renderLatest([entry]);
+  elements.device.value = 'scrub-nurse';
+  context.renderLatest([{...entry, state: 'RUNNING', code: 'RELEASING'}]);
+  context.renderData({stopPending: true, stopStatus: 'RELEASING'});
+  assert.equal(elements['stop-warning'].hidden, false);
+  assert.equal(elements.send.disabled, true);
+  now = 11000;
+  context.renderLatest([{...entry, eventSeq: 2, state: 'RUNNING', code: 'RELEASING'}]);
+  assert.equal(elements['latest-state'].title, 'RUNNING');
+  now = 12000;
+  context.renderLatest([]);
   assert.equal(elements['latest-state'].title, 'UNKNOWN');
-  context.renderLatest([{...entry, eventSeq: 2, stopConfirmed: true}]);
+  context.renderLatest([{...entry, eventSeq: 3}]);
+  assert.equal(elements['latest-state'].title, 'UNKNOWN');
+  context.renderLatest([{...entry, eventSeq: 4, stopConfirmed: true}]);
   assert.equal(elements['latest-state'].title, 'SUCCEEDED');
   context.renderData({});
   assert.doesNotMatch(elements['instrument-state'].textContent, /clip/);

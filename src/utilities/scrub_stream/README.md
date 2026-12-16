@@ -4,7 +4,7 @@ MQTT carries [commands, queries, replies and heartbeats](../mqtt_broker/README.m
 
 ## Start both systems
 
-Streaming comes on with the normal integrated [Windows launcher](../../../README.md#run) and the existing Ubuntu `sn_bringup` launch after the deployment step below. Either machine can start first. Each launcher owns its stream processes and stops them on exit. Voice Only stays separate.
+Streaming comes on with the normal integrated [Windows launcher](../../../README.md#run) and the Ubuntu `sn_bringup` launch after the deployment step below. Either machine can start first. Each launcher owns its stream processes and stops them on exit. Voice Only stays separate.
 
 1. On Windows activate `crf` and use the usual PowerShell command `.\src\flex_endo_robo\flex_endo\Start-FlexControl.ps1`. The integrated dashboard starts the receiver in the backend.
 2. On Ubuntu use the same `ros2 launch sn_bringup full_system.launch.py` command and MQTT arguments as before. For a broker on Windows, pass the Windows interface address as `mqtt_host` and its port as `mqtt_port`. The original ROS defaults point at localhost. Both normal commands can operate physical hardware.
@@ -14,26 +14,29 @@ The dashboard and live view show **Socket** beside **COMM**. Socket reports the 
 
 ### Ubuntu deployment
 
-Use the complete checkout on Ubuntu. The ROS Python environment needs `websockets>=15,<18`, Paho MQTT, OpenCV and the existing ROS dependencies listed below. Windows uses the dependencies in [pyproject.toml](../../../pyproject.toml). In the built ROS workspace, install the [launch extension](../../scrub_nurse_robo/ros2_ws/install_streaming.py) once after building or reinstalling `sn_bringup`.
+Use the complete checkout on Ubuntu. The ROS Python environment needs `websockets>=15,<18`, Paho MQTT, OpenCV and the existing ROS dependencies listed below. Windows uses the dependencies in [pyproject.toml](../../../pyproject.toml). Use the [updated Ubuntu workspace](../../scrub_nurse_robo/README.md#updated-workspace) for the new gateway, controller and camera publishers. Its launch file starts one observer by default in this checkout. Set `start_stream:=false` to opt out. Skip the installer with this launch file.
+
+Only for the original workspace, install the [launch extension](../../scrub_nurse_robo/ros2_ws/install_streaming.py) once after building or reinstalling `sn_bringup`.
 
 ```bash
 cd src/scrub_nurse_robo/ros2_ws
 python3 install_streaming.py
 ```
 
-For a separate deployment, run the same installer from this checkout with `--workspace /path/to/ros2_ws`. It updates the installed launch file in a merged or isolated install, leaving the original ROS sources untouched. Keep this checkout in place. Re-run the installer if the checkout moves or a build replaces the installed file. Do not start a second observer. The launcher passes through the gateway's MQTT host, port, TLS settings, start flag and camera alignment. It never starts a simulator.
+For a separate deployment of the original launch file, run the same installer from this checkout with `--workspace /path/to/ros2_ws`. It updates the installed launch file in a merged or isolated install, leaving the original ROS sources untouched. Keep this checkout in place. Re-run the installer if the checkout moves or a build replaces the installed file. Do not start a second observer. The launcher passes through the gateway's MQTT host, port, TLS settings, start flag and camera alignment. It never starts a simulator.
 
 ### Pairing and discovery
 
-Automatic discovery uses the same broker as the command gateway. The Ubuntu observer binds the local IPv4 interface routed to that broker and announces its address every five seconds on `/device/scrub-nurse/v1/stream/endpoint`. The client checks the signature, configured stream port and time within 60 seconds. Keep both clocks set correctly. This endpoint event is non-retained. No image or telemetry payload passes through MQTT. Once connected, the streams can continue through a broker outage.
+Automatic discovery uses the same broker as the command gateway. The Ubuntu observer binds the local IPv4 interface routed to that broker and announces its address every five seconds on `/device/scrub-nurse/v1/stream/endpoint`. The client checks the signature, configured stream port and time within 60 seconds. Keep both clocks set correctly. This endpoint event is non-retained. Images travel only over WebSockets. The updated gateway publishes separate state and perception telemetry on MQTT. Once connected, the streams can continue through a broker outage.
 
-Both PCs need the same pairing key. They check `SN_STREAM_TOKEN`, then `config/scrub-nurse.stream.secret`, then derive a streaming key from the existing `SN_MQTT_PASSWORD` or `config/scrub-nurse.mqtt.secret`. Already paired MQTT accounts can use their existing credentials. For anonymous MQTT, provision the same dedicated private token in the ignored `config/scrub-nurse.stream.secret` file on both PCs once. Never put the token in a profile or command line. The gateway’s existing MQTT access policy is unchanged.
+Both PCs need the same pairing key. They check `SN_STREAM_TOKEN`, then `config/scrub-nurse.stream.secret`, then derive a streaming key from the existing `SN_MQTT_PASSWORD` or `config/scrub-nurse.mqtt.secret`. Already paired MQTT accounts can use their existing credentials. For anonymous MQTT, provision the same dedicated private token in the ignored `config/scrub-nurse.stream.secret` file on both PCs once. Never put the token in a profile or command line. The updated MQTT ACL also permits gateway telemetry on the two documented topics.
 
 Use a protected VPN or isolated LAN. Plain `ws://` has no encryption. Allow Ubuntu TCP 8765 only from the Windows host. Keep the dashboard and replay server on loopback. Recordings may contain sensitive camera images.
 
 ### Optional overrides
 
-Both examples enable discovery. Older local profiles inherit the example's streaming section. Override it in a complete `config/flex-endo.local.json` or `config/scrub-nurse.local.json` profile.
+Both examples enable discovery. Integrated Windows defaults to `mqtt.manage_broker=true`. With `false` it can discover streams from an existing broker over MQTT 5 using optional `SN_MQTT_USERNAME` and `SN_MQTT_PASSWORD`. This mode cannot send remote tasks or STOP. Static streaming needs no listener. Voice Only still uses its own broker connection.
+ Older local profiles inherit the example's streaming section. Override it in a complete `config/flex-endo.local.json` or `config/scrub-nurse.local.json` profile.
 
 ```json
 "streaming": {
@@ -77,7 +80,7 @@ It subscribes to existing ROS topics without importing the preserved ROS source 
 | `/stream/rgb` | Colour JPEG at quality 85. |
 | `/stream/depth` | Original 16-bit depth samples compressed as PNG. |
 
-The preserved controller does not expose every internal result as a ROS topic. The observer accepts these optional `std_msgs/String` JSON bodies when a deployment supplies them.
+The updated Arduino and detector nodes publish the gripper and instrument topics. The preserved controller does not expose every internal result as a ROS topic. The observer accepts these optional `std_msgs/String` JSON bodies when a deployment supplies them.
 
 | ROS topic | Stream | Example body |
 |---|---|---|
@@ -86,12 +89,12 @@ The preserved controller does not expose every internal result as a ROS topic. T
 | `/handoff/status` | `perception.handoff` | `{"inRegion":true,"tracking":true}` |
 | `/perception/performance` | `system.performance` | `{"inferenceMs":12.4}` |
 
-The dashboard's **BOXES** button toggles instrument outlines on the RGB preview. The optional `/instrument/detections` producer supplies `objects` with a `target`, `confidence` and four `obbPx` corners in RGB pixel coordinates. When a pair ID is present, the overlay requires a matching RGB pair. For unpaired observations it uses the latest available detections. Both the frame and detections must be less than 500 ms old. The overlay leaves depth and recordings unchanged.
+The dashboard's **BOXES** button toggles instrument outlines on the RGB preview. The `/instrument/detections` producer supplies `objects` with a `target`, `confidence` and four `obbPx` corners in RGB pixel coordinates. When a pair ID is present, the overlay requires a matching RGB pair. For unpaired observations it uses the latest available detections. Both the frame and detections must be less than 500 ms old. The overlay leaves depth and recordings unchanged.
 
 ## Wire format and recording
 
 Text messages use the [Data examples](../../scrub_nurse_robo/ros2_ws/communication_protocol.md#arm-state) with a 64 KiB limit. The [validator](telemetry.py) checks the channel, schema, message UUID and increasing source sequence. The simulator marks `source.kind` as `simulator`. The effective display age uses the receiver's monotonic clock. Joint readings expire after 500 ms, hand readings after one second. Event-driven samples show their age. Reconnection clears that channel's cache. The publisher keeps the latest value per stream and skips superseded samples for slow clients.
 
-A [binary message](wire.py) contains a four-byte big-endian header length, up to 4096 bytes of UTF-8 JSON and one image. The total limit is 12 MiB. The header includes the schema version, device, stream, camera ID, encoding, dimensions, sequence, source nanoseconds as a decimal string, pair ID, simulation flag and depth scale. Both frames of a pair share the colour source stamp as their pair ID.
+A [binary message](wire.py) contains a four-byte big-endian header length, up to 4096 bytes of UTF-8 JSON and one image. The total limit is 12 MiB. The header includes the schema version, device, stream, camera ID, encoding, dimensions, sequence, source nanoseconds as a decimal string, pair ID, simulation flag and depth scale. Both frames of a pair share the colour source stamp as their pair ID. The publisher commits both encodings together and limits outstanding sends for slow subscribers. Preview prefers the newest matching camera, pair, alignment and simulation flags within 40 ms source skew. Without a pair it shows only one live channel. Stream details include received, skipped and rejected counts. Recordings keep the original accepted frames even when preview skips them.
 
 RECORD saves accepted observations as `scrub_data` and `scrub_frame` in the normal segmented timeline. Frame metadata references bytes in each segment's `scrub.bin`. The recording queue counts overflow drops. The browser viewer's Scrub-Nurse tab uses the shared Windows receipt timeline, with source timestamps and pair IDs retained for analysis. It displays the most recent available frame per channel within one second of the cursor. No clock synchronization, guaranteed frame delivery or offline backfill is implied.

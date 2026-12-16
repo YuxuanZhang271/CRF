@@ -122,6 +122,7 @@ class FlexEndoSettings:
     broker_host: str
     broker_port: int
     heartbeat_interval_s: int
+    manage_broker: bool
     allow_anonymous: bool | None
     web_host: str
     web_port: int
@@ -165,6 +166,7 @@ class FlexEndoSettings:
             'stream_port': self.stream_port,
             'mqtt_broker_host': self.broker_host,
             'mqtt_broker_port': self.broker_port,
+            'mqtt_manage_broker': self.manage_broker,
             'mqtt_allow_anonymous': self.allow_anonymous,
             'mqtt_heartbeat_interval_s': self.heartbeat_interval_s,
             'no_flex_endo': not self.flex_endo_enabled,
@@ -240,6 +242,8 @@ def load_flex_endo_settings(config_dir=None):
 
     stream_host, stream_port = stream_address(value, path)
     mqtt = value['mqtt']
+    if type(mqtt.get('manage_broker', True)) is not bool:
+        raise ValueError(f'{path}.mqtt.manage_broker: expected true or false')
     if 'allow_anonymous' in mqtt and type(mqtt['allow_anonymous']) is not bool:
         raise ValueError(f'{path}.mqtt.allow_anonymous: expected true or false')
 
@@ -254,6 +258,7 @@ def load_flex_endo_settings(config_dir=None):
         microphone = _string(microphone, f'{path}.voice.microphone')
     return FlexEndoSettings(
         profile_path=path, stream_host=stream_host, stream_port=stream_port,
+        manage_broker=mqtt.get('manage_broker', True),
         allow_anonymous=mqtt.get('allow_anonymous'),
         broker_host=_string(mqtt['broker_host'], f'{path}.mqtt.broker_host'),
         broker_port=_integer(mqtt['broker_port'], f'{path}.mqtt.broker_port', 1, 65535),

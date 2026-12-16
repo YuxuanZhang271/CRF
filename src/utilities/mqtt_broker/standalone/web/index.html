@@ -69,6 +69,7 @@
             <option value="command">下发指令</option>
             <option value="query">任务查询</option>
             <option value="response">设备回包</option>
+            <option value="telemetry">状态与感知</option>
             <option value="heartbeat">心跳</option>
           </select>
           <label class="visually-hidden" for="filter-search">搜索报文</label>
@@ -119,9 +120,9 @@
             <code id="command-topic">/device/scrub-nurse/v1/command</code>
           </div>
           <button class="primary" type="submit" id="send" disabled>下发指令 <span aria-hidden="true">→</span></button>
-          <p class="form-notice">原版控制器不支持 STOP，请单独核实机械臂状态。</p>
-          <p class="form-notice" id="stop-warning" role="status" hidden>尚未确认停稳，请单独核实机械臂状态。</p>
-          <button class="primary halt" type="button" id="stop">■ 请求停止机械臂 1 · STOP</button>
+          <p class="form-notice">新版 STOP 停稳后会松开夹爪，器械可能掉落。请单独核实机械臂状态。</p>
+          <p class="form-notice" id="stop-warning" role="status" hidden>尚未确认停稳和松爪，请单独核实机械臂状态。</p>
+          <button class="primary halt" type="button" id="stop">■ 机械臂 1 停止并松爪 · STOP</button>
           <p class="form-notice" id="chain" role="status" hidden></p>
           <p class="form-notice" id="form-notice" role="status" hidden></p>
         </form>

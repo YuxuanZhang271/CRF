@@ -49,6 +49,10 @@ def resolve_recording(path):
     return path, []
 
 
+TRANSPORT_EVENTS = {'mqtt', 'scrub_connect', 'scrub_retry', 'scrub_disconnect',
+                    'transport_gap', 'transport_rejected'}
+
+
 class RecordingData:
     """Incrementally read complete lines, retaining one bounded time window.
 
@@ -147,7 +151,7 @@ class RecordingData:
         elif kind == 'yolo':
             self.yolo.append((stamp, data))
         elif (kind in ('console', 'state_error', 'camera_recording_error', 'session_stop', 'task', 'llm', 'perception_mode', 'surgical_stage')
-              or kind == 'config' or
+              or kind in TRANSPORT_EVENTS or kind == 'config' or
               (kind in ('command', 'command_result') and data.get('path') != '/api/key/heartbeat')):
             self.events.append((stamp, kind, data))
         if self.live:
@@ -208,14 +212,29 @@ def event_label(kind, data):
             return f"LLM → TASK {data.get('task_id')} · {data.get('result', {}).get('error') or 'accepted'}"
         return f"LLM {data.get('type', '')} · {data.get('text') or data.get('message') or data.get('status', '')}"
     if kind == 'mqtt':
+        marker = data.get('event')
+        if marker == 'first_reply':
+            return f"MQTT · First reply · {data.get('ms')} ms"
+        if marker:
+            return ' · '.join(str(v) for v in ('MQTT', data.get('client'), marker,
+                                data.get('state'), data.get('reason'), data.get('current_host')) if v)
         packet = data.get('packet')
         if not isinstance(packet, dict):
             return 'MQTT'
         body = packet.get('body')
         body = body if isinstance(body, dict) else {}
-        fields = [packet.get('type'), *(body.get(key) for key in
+        fields = [str(data.get('direction', '')).upper(), packet.get('type'), *(body.get(key) for key in
                   ('action', 'target', 'state', 'code', 'outcome', 'message'))]
+        if isinstance(body.get('result'), dict):
+            fields.append(body['result'].get('outcome'))
         return 'MQTT · ' + ' · '.join(str(value) for value in fields if value)
+    if kind in TRANSPORT_EVENTS:
+        subject = data.get('stream') or data.get('channel') or data.get('topic')
+        action = {'scrub_connect': 'Connected', 'scrub_disconnect': 'Disconnected',
+                  'scrub_retry': 'Retrying', 'transport_rejected': 'Rejected',
+                  'transport_gap': f"Missing {data.get('missing')}"}[kind]
+        return ' · '.join(str(v) for v in (data.get('transport', 'WebSocket'), subject,
+                                          action, data.get('error')) if v)
     if kind == 'console':
         return f"{data.get('source', '')}: {data.get('message', '')}"
     if kind == 'command_result':

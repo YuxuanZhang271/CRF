@@ -25,7 +25,8 @@ from flex_endo_robo.ur5_rtde_server import TCP_HOST, open_relay, serve_relay
 from scope.camera import CameraFeed
 from utilities.mqtt_broker.client import ScrubNurse
 from utilities.scrub_stream.receiver import Receiver
-from utilities.mqtt_broker.session import TOOLS
+from utilities.mqtt_broker.session import RemoteTasks, TOOLS
+from utilities.scrub_stream.listener import EndpointListener
 from utilities.runtime.events import record_event
 from utilities.runtime.status import COMMAND_NAMES, Recorder, Status, app_state
 from utilities.runtime.tasks import (
@@ -206,6 +207,7 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json({'error': 'Request must come from the control panel'}, 403)
 
         if self.path == '/api/scrub-nurse/task':
+            self._audit_command(body)
             if set(body) != {'index', 'target', 'revision'}:
                 return self._json({'error': 'Expected index, target and revision.'}, 400)
             response, code = self.server.coordinator.select_scrub(
@@ -213,6 +215,7 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json(response, code)
 
         if self.path in ('/api/llm/listen', '/api/llm/microphones'):
+            self._audit_command(body)
             service = getattr(self.server, 'llm', None)
             if service is None:
                 return self._json({'error': 'ASR+LLM is disabled by the launch option.'}, 503)
@@ -263,14 +266,7 @@ class _Handler(BaseHTTPRequestHandler):
             except RuntimeError as error:
                 return self._json({'error': str(error)}, 503)
 
-    def _control_command(self, body):
-        if self.path == '/api/freedrive/heartbeat':
-            lease = body.get('lease')
-            if not isinstance(lease, str) or not 1 <= len(lease) <= 100:
-                return self._json({'error': 'Expected a Freedrive lease.'}, 400)
-            relay = self.server.relay
-            accepted = relay is not None and relay.refresh_freedrive(lease)
-            return self._json({'ok': accepted}, 200 if accepted else 409)
+    def _audit_command(self, body):
         if getattr(self.server, 'recorder', None) is not None:
             self._audit = {'id': uuid.uuid4().hex, 'path': self.path,
                            'command': COMMAND_NAMES.get(self.path, self.path), 'body': body}
@@ -280,6 +276,16 @@ class _Handler(BaseHTTPRequestHandler):
                 except TimeoutError as error:
                     self._audit['pose_at_request'] = {'error': str(error)}
             record_event(self.server.recorder, 'command', self._audit)
+
+    def _control_command(self, body):
+        if self.path == '/api/freedrive/heartbeat':
+            lease = body.get('lease')
+            if not isinstance(lease, str) or not 1 <= len(lease) <= 100:
+                return self._json({'error': 'Expected a Freedrive lease.'}, 400)
+            relay = self.server.relay
+            accepted = relay is not None and relay.refresh_freedrive(lease)
+            return self._json({'ok': accepted}, 200 if accepted else 409)
+        self._audit_command(body)
 
         if self.path == '/api/cmd/freedrive':
             return self._freedrive_command(body)
@@ -560,6 +566,28 @@ def main():
             return 1
 
 
+def _start_scrub_control(srv, args, resources):
+    if args.mqtt_manage_broker:
+        srv.scrub = ScrubNurse(args.mqtt_broker_host, args.mqtt_broker_port,
+                               args.mqtt_heartbeat_interval_s,
+                               allow_anonymous=args.mqtt_allow_anonymous).start()
+        resources.callback(srv.scrub.close)
+    else:
+        srv.scrub = RemoteTasks(args.mqtt_heartbeat_interval_s)
+        srv.scrub.link('Disabled', 'External broker discovery only. Remote controls unavailable.')
+
+
+def _start_scrub_streams(srv, args, resources):
+    srv.streams = Receiver(args.stream_host, args.stream_port, srv.recorder).start()
+    resources.callback(srv.streams.close)
+    if srv.streams.auto:
+        if args.mqtt_manage_broker:
+            srv.scrub.streams = srv.streams
+        else:
+            listener = EndpointListener(srv.streams, args.mqtt_broker_host, args.mqtt_broker_port)
+            resources.callback(listener.start().close)
+
+
 def _run_app():
 
     settings = load_flex_endo_settings()
@@ -580,10 +608,7 @@ def _run_app():
             srv = resources.enter_context(ThreadingHTTPServer((args.host_web, args.port_web), _Handler))
             srv.diagnostics = DiagnosticLog().start()
             resources.callback(srv.diagnostics.close)
-            srv.scrub = ScrubNurse(args.mqtt_broker_host, args.mqtt_broker_port,
-                                   args.mqtt_heartbeat_interval_s,
-                                   allow_anonymous=args.mqtt_allow_anonymous).start()
-            resources.callback(srv.scrub.close)
+            _start_scrub_control(srv, args, resources)
             srv.performance = PerformanceMonitor().start()
             resources.callback(srv.performance.close)
             srv.stopping = False
@@ -617,15 +642,15 @@ def _run_app():
             )
             srv.recorder = Recorder(Status(srv, vars(args)), args.recordings_dir,
                                     segment_seconds=args.recording_segment_seconds,
-                                    state_hz=args.recording_state_hz)
+                                    state_hz=args.recording_state_hz,
+                                    mqtt_source=srv.scrub if args.mqtt_manage_broker else None)
             srv.executor = TaskExecutor(srv)
             srv.coordinator = TaskCoordinator(srv)
             srv.node.task_executor = srv.executor
             srv.camera.recorder = srv.recorder
+            srv.scrub.recorder = srv.recorder
             resources.callback(srv.recorder.close)
-            srv.streams = Receiver(args.stream_host, args.stream_port, srv.recorder).start()
-            srv.scrub.streams = srv.streams
-            resources.callback(srv.streams.close)
+            _start_scrub_streams(srv, args, resources)
             if srv.relay is not None:
                 relay_shutdown = threading.Event()
                 relay_thread = threading.Thread(

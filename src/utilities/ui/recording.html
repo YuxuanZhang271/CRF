@@ -24,140 +24,127 @@
     </div>
   </header>
   <main class="viewer-frame replay-layout">
-    <aside class="replay-system" aria-label="Recorded activity">
-      <section class="utility-card replay-library">
-        <h3><label for="sessions">Recording</label></h3>
-        <select id="sessions" aria-label="Recording session"></select>
-        <div class="replay-buttons">
-          <button id="load" disabled>Load</button>
-          <button id="refresh">Refresh</button>
-        </div>
-        <p id="notice" class="detail-line" role="status">Finding recordings…</p>
-      </section>
-      <section class="utility-card">
-        <h3><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0ZM5 10v1a7 7 0 0 0 14 0v-1M12 18v4m-4 0h8"/></svg>Speech &amp; commands</h3>
-        <div id="speech" class="log-output" role="log" tabindex="0" aria-label="Recorded speech"></div>
-      </section>
-      <section class="utility-card">
-        <h3><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m4 5 7 7-7 7m9 0h7"/></svg>Tasks &amp; console</h3>
-        <div id="events" class="log-output" role="log" tabindex="0" aria-label="Recorded events"></div>
-      </section>
-      <section class="utility-card" id="hardware-performance" data-playback="true" aria-labelledby="performance-heading">
-        <h3 id="performance-heading"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 17h4l4-11 4 14 3-10 2 7h3"/></svg>Performance</h3>
-        <div class="metric-picker segmented" role="group" aria-label="Performance metric">
-          <button data-performance-metric="cpu" aria-pressed="true">CPU <strong id="performance-cpu">—</strong></button>
-          <button data-performance-metric="ram" aria-pressed="false">RAM <strong id="performance-ram">—</strong></button>
-          <button data-performance-metric="gpu" aria-pressed="false">GPU <strong id="performance-gpu">—</strong></button>
-        </div>
-        <div class="performance-plot">
-          <div class="plot-axis performance-axis"><span>100%</span><span>0%</span></div>
-          <svg id="performance-chart" viewBox="0 0 240 90" preserveAspectRatio="none" role="img">
-            <path class="plot-grid" d="M0 1H240 M0 45H240 M0 89H240"/>
-            <g id="performance-lines"></g>
-          </svg>
-          <div class="plot-time"><span>60 s before cursor</span><span>Cursor</span></div>
-        </div>
-        <p class="detail-line" id="performance-status" role="status"></p>
-        <ul id="performance-legend"></ul>
-        <details class="detail-line"><summary>Details</summary>
-          <p id="performance-detail"></p><p id="performance-note"></p>
-        </details>
-      </section>
-    </aside>
-
-    <section class="replay-center" aria-label="Synchronized playback">
-      <div class="scope-preview">
-        <div class="camera-stage">
-          <div class="frame-labels"><span>Recorded camera</span><span id="frame-status"></span></div>
+    <section class="playback" aria-label="Synchronized playback">
+      <div class="feeds">
+        <section class="feed scope-feed">
+          <header><h3>Flex-Endo</h3><span id="frame-status"></span></header>
           <div class="camera-canvas">
             <span class="frame-corner corner-tl"></span><span class="frame-corner corner-tr"></span>
             <span class="frame-corner corner-bl"></span><span class="frame-corner corner-br"></span>
-            <div class="visual-label">
-              <svg class="feed-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM10.3 9 20 9M13.7 15H3M8.54 12l5-9M15.46 12l-5 9M13.7 9l5 8.66M10.3 15l-5-8.66"/></svg>
-              <strong id="no-frame">No recording loaded</strong>
-            </div>
-            <img id="frame" alt="Recorded camera frame">
+            <svg class="feed-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM10.3 9 20 9M13.7 15H3M8.54 12l5-9M15.46 12l-5 9M13.7 9l5 8.66M10.3 15l-5-8.66"/></svg>
+            <strong id="no-frame">No recording loaded</strong>
+            <img id="frame" alt="Recorded Flex-Endo camera">
           </div>
-        </div>
-        <div class="camera-controls">
-          <output id="clock">0:00.00 / 0:00.00</output>
-          <label class="display-switch"><input type="checkbox" role="switch" id="raw-camera" aria-controls="frame" disabled> Clean image</label>
-        </div>
+        </section>
+        <section class="feed rgb-feed">
+          <header><h3>Scrub Nurse · RGB</h3><span id="replay-rgb-label"></span></header>
+          <div class="camera-canvas rgb-canvas">
+            <span id="rgb-empty">No RGB frame</span>
+            <img hidden id="replay-rgb" alt="Recorded Scrub Nurse RGB">
+          </div>
+        </section>
+        <section class="feed depth-feed">
+          <header><h3>Scrub Nurse · Depth</h3><span id="replay-depth-label"></span></header>
+          <div class="camera-canvas depth-canvas">
+            <span id="depth-empty">No depth frame</span>
+            <img hidden id="replay-depth" alt="Recorded Scrub Nurse depth, 0 to 2 metres">
+          </div>
+        </section>
       </div>
-      <div class="subpanel replay-controls" role="group" aria-label="Playback controls">
-        <input id="seek" type="range" min="0" max="1" step="0.01" value="0" disabled aria-label="Playback time">
-        <div class="replay-buttons">
-          <button id="play" disabled>Play</button>
-          <label for="speed">Speed</label>
-          <select id="speed">
-            <option value="0.25">0.25×</option><option value="0.5">0.5×</option>
-            <option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option>
-          </select>
-          <button id="mute-audio" aria-pressed="false" disabled>Mute audio</button>
-        </div>
-        <p id="audio-status" class="detail-line" role="status">Microphone audio follows playback automatically.</p>
+      <div class="player-bottom">
+        <section class="subpanel replay-library">
+          <h3><label for="sessions">Recording</label></h3>
+          <select id="sessions" aria-label="Recording session"></select>
+          <div class="replay-buttons">
+            <button id="load" disabled>Load</button>
+            <button id="refresh">Refresh</button>
+            <p id="notice" class="detail-line" role="status">Finding recordings…</p>
+          </div>
+        </section>
+        <section class="subpanel replay-controls" aria-label="Playback controls">
+          <header><output id="clock">0:00.00 / 0:00.00</output>
+            <label class="display-switch"><input type="checkbox" role="switch" id="raw-camera" aria-controls="frame" disabled> Clean image</label>
+          </header>
+          <input id="seek" type="range" min="0" max="1" step="0.01" value="0" disabled aria-label="Playback time">
+          <div class="replay-buttons">
+            <button id="play" disabled>Play</button>
+            <label for="speed">Speed</label>
+            <select id="speed">
+              <option value="0.25">0.25×</option><option value="0.5">0.5×</option>
+              <option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option>
+            </select>
+            <button id="mute-audio" aria-pressed="false" disabled>Mute audio</button>
+          </div>
+          <p id="audio-status" class="detail-line" role="status"></p>
+        </section>
       </div>
     </section>
 
     <aside class="replay-inspector" aria-label="Recording details">
       <div class="segmented" role="group" aria-label="Choose recorded data">
-        <button aria-controls="overview" aria-pressed="true">Overview</button>
+        <button aria-controls="statistics" aria-pressed="true">Statistics</button>
+        <button aria-controls="console" aria-pressed="false">Console</button>
         <button aria-controls="motion" aria-pressed="false">Motion</button>
-        <button aria-controls="scrub" aria-pressed="false">Scrub-Nurse</button>
       </div>
-      <div id="overview">
-        <section class="subpanel"><h2>Session summary</h2><dl class="reading-grid" id="summary"></dl></section>
-        <section class="subpanel"><h2>Flex-Endo at cursor</h2><dl class="reading-grid" id="state"></dl></section>
-        <section class="subpanel remote"><h2>Scrub-Nurse at cursor</h2><dl class="reading-grid" id="remote-summary"></dl></section>
-      </div>
-      <section class="subpanel" id="motion" hidden>
-        <h2>Motion traces</h2>
-        <canvas id="joints" aria-label="UR5 joint angles"></canvas>
-        <canvas id="flex" aria-label="Flex bend and roll"></canvas>
-        <canvas id="tendons" aria-label="Tendon travel"></canvas>
-      </section>
-      <div class="remote" id="scrub" hidden>
-        <section id="scrub-media" class="subpanel" hidden>
-          <h3 id="replay-rgb-label">RGB</h3><img width="100%" hidden id="replay-rgb" alt="Recorded Scrub Nurse RGB">
-          <h3 id="replay-depth-label">Depth</h3><img width="100%" hidden id="replay-depth" alt="Recorded depth · 0 to 2 metres">
-        </section>
+      <div id="statistics">
+        <section class="subpanel"><h3>Session overview</h3><dl class="reading-grid" id="summary"></dl></section>
+        <section class="subpanel"><h3>Flex-Endo at cursor</h3><dl class="reading-grid" id="state"></dl></section>
+        <section class="subpanel"><h3>Scrub Nurse at cursor</h3><dl class="reading-grid" id="remote-summary"></dl></section>
         <section class="subpanel">
-          <h2>Scrub-Nurse at cursor</h2>
-          <p class="detail-line" id="remote-status"></p>
-          <dl class="reading-grid" id="remote-task"></dl>
+          <h3>Stream totals</h3>
+          <p id="stream-notice" class="detail-line">No recording loaded</p>
+          <table id="stream-table" hidden>
+            <thead><tr><th>Stream</th><th>Saved</th><th title="Missing source sequences">Gaps</th><th title="Local recorder queue drops">Drops</th></tr></thead>
+            <tbody></tbody>
+          </table>
         </section>
-        <section class="subpanel" id="feedback-panel" hidden>
-          <h3>Arm &amp; gripper</h3><dl class="reading-grid" id="remote-arm"></dl>
-          <h3>Perception</h3><dl class="reading-grid" id="remote-perception"></dl>
+      </div>
+      <div id="console" hidden>
+        <section class="utility-card">
+          <h3><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0ZM5 10v1a7 7 0 0 0 14 0v-1M12 18v4m-4 0h8"/></svg>LLM · Speech &amp; commands</h3>
+          <div id="speech" class="log-output" role="log" tabindex="0" aria-label="Recorded speech"></div>
         </section>
-        <section class="subpanel" id="mqtt-panel" hidden>
-          <h3>MQTT events</h3>
-          <div id="mqtt-events" class="log-output" tabindex="0" aria-label="Recorded MQTT events"></div>
+        <section class="utility-card">
+          <h3><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m4 5 7 7-7 7m9 0h7"/></svg>Tasks &amp; console</h3>
+          <div id="events" class="log-output" role="log" tabindex="0" aria-label="Recorded events"></div>
         </section>
+        <section class="utility-card" id="hardware-performance" data-playback="true" aria-labelledby="performance-heading">
+          <h3 id="performance-heading"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 17h4l4-11 4 14 3-10 2 7h3"/></svg>Performance</h3>
+          <div class="metric-picker segmented" role="group" aria-label="Performance metric">
+            <button data-performance-metric="cpu" aria-pressed="true">CPU <strong id="performance-cpu">—</strong></button>
+            <button data-performance-metric="ram" aria-pressed="false">RAM <strong id="performance-ram">—</strong></button>
+            <button data-performance-metric="gpu" aria-pressed="false">GPU <strong id="performance-gpu">—</strong></button>
+            <button data-performance-metric="mqtt" aria-pressed="false">MQTT <strong id="mqtt-latency">—</strong></button>
+          </div>
+          <div class="performance-plot">
+            <div class="plot-axis performance-axis"><span>100%</span><span>0%</span></div>
+            <svg id="performance-chart" viewBox="0 0 240 90" preserveAspectRatio="none" role="img">
+              <path class="plot-grid" d="M0 1H240 M0 45H240 M0 89H240"/>
+              <g id="performance-lines"></g>
+            </svg>
+            <div class="plot-time"><span>60 s before cursor</span><span>Cursor</span></div>
+          </div>
+          <p class="detail-line" id="performance-status" role="status"></p>
+          <ul id="performance-legend"></ul>
+          <details class="detail-line"><summary>Details</summary>
+            <p id="performance-detail"></p><p id="performance-note"></p>
+          </details>
+        </section>
+      </div>
+      <div id="motion" hidden>
+        <section class="subpanel"><h3>Flex-Endo arm <small>Joint angles · °</small></h3>
+          <canvas id="joints" aria-label="Flex-Endo arm joint angles in degrees"></canvas></section>
+        <section class="subpanel"><h3>Flex-Endo flex <small>Bend and roll · °</small></h3>
+          <canvas id="flex" aria-label="Flex-Endo bend and roll in degrees"></canvas></section>
+        <section class="subpanel"><h3>Scrub Nurse arm <small>Joint angles · °</small></h3>
+          <canvas id="scrub-joints" aria-label="Scrub Nurse arm joint angles in degrees"></canvas></section>
       </div>
     </aside>
   </main>
-  <footer class="status-bar" aria-label="Recorded system status">
-    <div class="status-groups">
-      <section>
-        <h3>Flex-Endo</h3>
-        <dl>
-          <div id="replay-flex"><dt>Flex</dt><dd>—</dd></div>
-          <div id="replay-arm"><dt>Arm</dt><dd>—</dd></div>
-          <div id="replay-motion"><dt>Motion</dt><dd>—</dd></div>
-          <div id="replay-task" role="status"><dt>Task</dt><dd>—</dd></div>
-        </dl>
-      </section>
-      <dl>
-        <div id="replay-llm"><dt>LLM</dt><dd>—</dd></div>
-        <div id="replay-gateway"><dt>Scrub-Nurse gateway</dt><dd>—</dd></div>
-      </dl>
-    </div>
-    <img class="lab-logo" src="/imgs/ABML_logo.png" alt="Advanced Bio-Medical Robotics Lab">
-  </footer>
   <script src="/static/status.js"></script>
   <script src="/static/performance.js"></script>
   <script src="/static/recording_audio.js"></script>
+  <script src="/static/recording_streams.js"></script>
   <script src="/static/recording.js"></script>
 </body>
 </html>

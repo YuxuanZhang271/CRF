@@ -4,11 +4,13 @@
 
 [机械臂状态](#arm-state) · [夹爪状态](#gripper) · [器械识别](#instruments) · [手部定位](#hand) · [STOP](#stop) · [递送＋器械](#give) · [需求与验收](scrub_nurse_requirements.md)
 
-> MQTT 传输请求、回包和心跳。实时数据和 RGB-D 使用[独立 WebSocket 服务](../../utilities/scrub_stream/README.md)。仓库中的 ROS 2 控制器不支持远端 STOP。
+[Windows 集成说明](../../utilities/mqtt_broker/README.md) · [WebSocket 观察与录制](../../utilities/scrub_stream/README.md) · [新版工作区](../README.md#updated-workspace)
+
+本文描述新版网关。原版控制器不支持 STOP。新版 STOP 停稳后会松爪，器械可能掉落。Windows 仪表盘、集成语音和独立控制台的 Give 通过 `reuseHeld=true` 核对持械或抓取。收到本次请求的匹配确认后，递送时传 `expectedTarget`。
 
 ## 字段说明
 
-指令、查询和回包用 `QoS=1`，心跳用 `QoS=0`。全部设 `retain=false`。控制报文上限 16 KiB，WebSocket `Data` 上限 64 KiB。
+指令、查询、回包和上报用 `QoS=1`，心跳用 `QoS=0`。全部设 `retain=false`。控制报文上限 16 KiB，`Data` 上限 64 KiB。
 
 | 字段 | 作用 |
 |---|---|
@@ -17,16 +19,16 @@
 | `timestamp` | 首次生成报文时的 Unix 毫秒 |
 | `sequenceId` | 上位机按设备递增的日志序号，回包和查询沿用原指令值。心跳使用独立的 `uint32` 序号，进程重启时可归零 |
 | `data.requestId` | 每条新指令的 UUID。同一设备上重发、查询和回包沿用原值，网关据此去重 |
-| `data.taskId` | Voice Only 附加的任务编号，0 停止、1 回原位、17 抓取、18 抓取后递送。18 的两条指令使用不同的 `requestId` 和 `sequenceId`。网关仍按动作执行，按请求 ID 去重，无需回传任务编号 |
+| `data.taskId` | Voice Only 可附带任务编号。0 停止、1 远端复位、17 抓取、18 组合递送，两步使用不同的请求 ID。 |
 | `data.ttlMs` | 指令和查询的有效期，单位毫秒。普通指令首次派发前校验。已送达的有效 STOP 例外 |
 | `body.action` | 动作名。`move_to_startup_pose` 回原位，`stop` 停止运动，`grasp` 抓取，`deliver` 递送当前持械，`look_down` 朝下查看 |
 | `body.target` | `grasp` 填工具标识，其余示例填 `null` |
-| `body.params` | 可选的动作参数对象，省略时为 `{}`。查询的 `body` 填 `{}` |
+| `body.params` | 可选，默认 `{}`。组合任务在抓取时传 `reuseHeld=true`，递送时传 `expectedTarget`。查询的 `body` 填 `{}` |
 | `body.eventSeq` | 任务状态序号，从 1 递增。上位机以较大的序号更新任务状态 |
 | `body.state` | `ACCEPTED` 已受理，`RUNNING` 执行中，`SUCCEEDED` 完成，`REJECTED` 拒绝，`FAILED` 执行失败，`CANCELED` 已取消，`UNKNOWN` 待核实 |
 | `body.code` / `body.message` | 机器可读状态码和说明。`OK` 表示当前阶段正常，`BUSY` 表示设备忙，`NOT_FOUND` 表示查询无记录 |
 | `body.result` | 动作结果。姿态类回包的 `preset` 为预设名，抓取回包的 `target` 为工具标识。无结果时填 `{}` |
-| `body.result.gripConfirmation` | `ACTUATOR_ACK` 为夹持执行器回执，`TOOL_CONFIRMED` 为本机已确认持械 |
+| `body.result.gripConfirmation` | `ACTUATOR_ACK` 为本次夹持回执，`HELD_RECORD` 为复用本机持械记录，`TOOL_CONFIRMED` 为本机已确认持械 |
 | `body.result.outcome` | 递送结果。`RELEASED` 为到位并释放，`ARRIVED_HOLDING` 为到位并保持夹持，`ARRIVED_NO_RELEASE` 为测试递送到位并保持夹爪原状 |
 
 抓取的 `target` 可填 `clip`（手术夹）、`curved_grasper`（弯抓钳）、`forceps`（镊子）、`gauze`（纱布）、`laparoscopic_scissors`（腹腔镜剪刀）、`mayo_scissors`（梅奥剪）、`needle_holder`（持针器）或 `straight_grasper`（直抓钳）。
@@ -39,7 +41,7 @@
 | `sequenceId` / `data.source.sourceSequence` | 设备上报序号 / 单条数据流序号，重启后重置 |
 | `data.messageId` | 单条上报的 UUID，用于去重 |
 | `data.requestId` | 关联的任务 ID，无关联时为 `null` |
-| `data.sessionId` | 可选的录制 UUID。Windows 本地录制时为 `null` |
+| `data.sessionId` | 网关参数 `session_id` 指定的录制 UUID，默认 `null` |
 | `data.source.stamp` / `data.frameId` | ROS 采样时刻（秒、纳秒）和坐标系 |
 | `data.dropped` | 网关累计未提交的上报包数 |
 
@@ -96,9 +98,9 @@ Broker 按有效心跳的接收时间计时。首次收到前显示「等待心�
 
 ## 机械臂 1 · 关节与末端状态
 
-有新样本或状态变化时上报，默认最高 **50 Hz**。六轴按名称排序，缺失值填 `null`。
+有新样本或状态变化时上报，默认最高 **50 Hz**（`arm_state_hz`）。六轴按名称排序，缺失值填 `null`。
 
-**上报** `/stream/robot`
+**上报** `/device/scrub-nurse/v1/telemetry/state`
 
 ```json
 {
@@ -161,9 +163,9 @@ Broker 按有效心跳的接收时间计时。首次收到前显示「等待心�
 
 ## 机械臂 1 · 夹爪状态
 
-每次抓取开始时上报一次，之后仅在命令或状态变化时上报。**执行器回执不能证明已夹住器械。**
+每次抓取开始时上报一次，之后仅在命令或状态变化时上报。[STOP 松爪](#stop)成功时额外上报一次，无需先执行抓取。**执行器回执不能证明已夹住器械。**
 
-**上报** `/stream/robot`
+**上报** `/device/scrub-nurse/v1/telemetry/state`
 
 ```json
 {
@@ -211,9 +213,9 @@ Broker 按有效心跳的接收时间计时。首次收到前显示「等待心�
 
 ## 机械臂 1 · 器械识别
 
-检测端提供结构化结果时上报。需要实时跟踪时，随坐标变化更新。
+从抓取开始，每 **0.5 秒** 检查一次。首次上报后，仅在器械类别、数量或识别状态变化时重发。
 
-**上报** `/stream/perception`
+**上报** `/device/scrub-nurse/v1/telemetry/perception`
 
 ```json
 {
@@ -264,9 +266,9 @@ Broker 按有效心跳的接收时间计时。首次收到前显示「等待心�
 
 ## 机械臂 1 · 手部定位
 
-仅在递送期间上报，最高 **20 Hz**。手部不可见或定位数据超过 500 ms 时，发送 `visible=false`、`pose=null`。
+仅在递送期间上报，约 **每秒一次**。手部不可见或定位数据超过 500 ms 时，发送 `visible=false`、`pose=null`。
 
-**上报** `/stream/perception`
+**上报** `/device/scrub-nurse/v1/telemetry/perception`
 
 ```json
 {
@@ -305,7 +307,7 @@ Broker 按有效心跳的接收时间计时。首次收到前显示「等待心�
 <details>
 <summary>递送阶段与坐标</summary>
 
-`WAITING_HAND` 等待手部、`MOVING_TO_START` 移至起点、`TRACKING` 跟踪、`PAUSED` 暂停、`RELEASING` 释放。停止或结束时不再上报。
+`WAITING_HAND` 等待手部、`MOVING_TO_START` 移至起点、`TRACKING` 跟踪、`BRAKING` 丢手减速、`PAUSED` 停稳等手、`FINAL_APPROACH` 按锁定位置递送、`RELEASING` 释放。最后一段的手部上报仅供观察，不再更新运动目标。停止或结束时不再上报。
 
 位置用米，姿态用 xyzw 四元数。姿态未知时，仅将 `orientationXyzw` 设为 `null`。
 
@@ -315,9 +317,9 @@ Broker 按有效心跳的接收时间计时。首次收到前显示「等待心�
 
 ## 机械臂 1 · STOP
 
-> 本节规定新版协议。集成 WebUI、Voice Only 和 [Broker 控制台](../../utilities/mqtt_broker/standalone/README.md)已支持发送。仓库中的旧版 ROS 网关仍有忙碌和过期限制，控制节点尚未实现 STOP。联调前需确认 Ubuntu 端版本。
+**立即停止运动 → 确认停稳 → 松开夹爪 → 上报一次夹爪状态。**
 
-有效 STOP 优先受理，不受任务忙、普通队列已满或动作 TTL 限制。停止运动，取消后续步骤，不主动松爪。
+有效 STOP 优先受理，不受任务忙、普通队列已满或动作 TTL 限制。无持械记录时也松爪，不受递送自动释放配置限制。**器械可能在当前位置落下。**
 
 **下发** `/device/scrub-nurse/v1/command`
 
@@ -372,27 +374,68 @@ Broker 按有效心跳的接收时间计时。首次收到前显示「等待心�
 }
 ```
 
+**停稳后** 发送 `RUNNING / RELEASING`，此时 `stopped=true`，`gripperReleased=null`。
+
+**松爪成功后上报一次** `/device/scrub-nurse/v1/telemetry/state`
+
+```json
+{
+  "Device": "scrub-nurse",
+  "type": "Data",
+  "timestamp": 1796536800200,
+  "sequenceId": 776,
+  "data": {
+    "schemaVersion": 1,
+    "stream": "robot.gripper",
+    "messageId": "c9b75b20-259a-4cdf-92f2-77b026b0eb94",
+    "sessionId": null,
+    "requestId": "f581fe5c-5603-4615-b4ae-9ae8952c880f",
+    "frameId": null,
+    "dropped": 0,
+    "source": {
+      "kind": "ros2",
+      "topic": "/arm_task/event",
+      "stamp": {"sec": 1796536800, "nanosec": 190000000},
+      "clockId": "ros_system",
+      "sourceSequence": 4
+    }
+  },
+  "body": {
+    "command": "RELEASE",
+    "state": "ACTUATOR_ACK",
+    "ack": "RELEASE_DONE",
+    "positionM": null,
+    "forceN": null,
+    "graspRequestId": null
+  }
+}
+```
+
 **终态回包** `/device/scrub-nurse/v1/response`
 
 ```json
 {
   "Device": "scrub-nurse",
   "type": "Response",
-  "timestamp": 1796536799820,
+  "timestamp": 1796536800201,
   "sequenceId": 10,
   "data": {"requestId": "f581fe5c-5603-4615-b4ae-9ae8952c880f"},
   "body": {
     "action": "stop",
-    "eventSeq": 3,
+    "eventSeq": 4,
     "state": "SUCCEEDED",
     "code": "OK",
-    "message": "已确认停稳",
+    "message": "已确认停稳并松开夹爪",
     "result": {
       "stopped": true,
+      "gripperReleased": true,
+      "releaseAck": "RELEASE_DONE",
+      "releaseStampNs": 1796536800190000000,
+      "releaseRequestId": "f581fe5c-5603-4615-b4ae-9ae8952c880f",
       "motion_state": "STOPPED",
-      "feedbackStampNs": 1796536799810000000,
+      "feedbackStampNs": 1796536800180000000,
       "maxVelocityRadS": 0.008,
-      "settledMs": 206,
+      "settledMs": 576,
       "canceledRequestId": null,
       "canceledGoalIds": []
     }
@@ -401,6 +444,10 @@ Broker 按有效心跳的接收时间计时。首次收到前显示「等待心�
 ```
 
 **停稳条件** 控制器确认取消，活动目标均已结束。默认要求六轴速度绝对值均 ≤ 0.02 rad/s，持续 ≥ 0.2 秒，反馈距今 ≤ 0.25 秒。
+
+**松爪条件** 停稳后调用 `/gripper/release`。收到 `RELEASE_DONE` 才清除持械记录。并发 STOP 共用同一次松爪，各自回包，夹爪上报关联首个 STOP 的 `requestId`。两条 MQTT 通道的到达顺序可能不同。
+
+**松爪未确认** 服务失败或超时（默认 10 秒）返回 `UNKNOWN / RELEASE_UNCONFIRMED`，保留持械记录并拦截普通运动。不会上报松爪成功。
 
 > **4 秒内未确认停稳** 则返回 `UNKNOWN / STOP_UNCONFIRMED`。原任务取消不代表已停稳。软件 STOP 不能替代实体急停。
 
@@ -430,7 +477,7 @@ Broker 按有效心跳的接收时间计时。首次收到前显示「等待心�
 - 未确认时拦截普通运动，允许查询和新 STOP。迟到的停稳确认可更新结果。
 - 新 STOP 使用新 UUID。原 ID 重发只回放最新回包。原任务与 STOP 分别查询。
 - 已发往 Arduino 的动作无法撤销。SQLite 写入失败时只在内存保留回包。
-- 新版控制器需支持配置停稳参数。`feedbackStampNs` 用纳秒，`canceledGoalIds` 用十六进制。
+- [停稳参数](../updates/src/sn_control/config/delivery_tracking.yaml) 可配置。`feedbackStampNs` 用纳秒，`canceledGoalIds` 用十六进制。
 
 </details>
 
@@ -493,14 +540,68 @@ Broker 按有效心跳的接收时间计时。首次收到前显示「等待心�
 
 ## 控制台 · 递送＋器械
 
-**① [抓取镊子](#grasp) → ② 确认抓取成功 → ③ [递送](#deliver)**
+以镊子 `forceps` 为例，按控制节点的持械记录判断。
 
-控制台先发 `grasp`。抓取成功（`SUCCEEDED / OK`）、器械匹配且收到 `ACTUATOR_ACK` 后，再用新的 `requestId` 和 `sequenceId` 发 `deliver`。
+| 当前持械 | [仅递送](#deliver) | 递送＋镊子 |
+|---|---|---|
+| 镊子 | 递送镊子 | **跳过抓取，直接递送镊子** |
+| 手术夹 | 递送手术夹 | 拒绝，保持夹持 |
+| 无记录 | 正式模式拒绝 | [抓取镊子](#grasp)成功后递送 |
 
-每步最多等待 **120 秒**。失败、超时、STOP、断线或结果未知时，取消自动递送。
+**① 核对持械或抓取** `/device/scrub-nurse/v1/command`
+
+```json
+{
+  "Device": "scrub-nurse",
+  "type": "Command",
+  "timestamp": 1796536900000,
+  "sequenceId": 10,
+  "data": {"requestId": "4753f148-c7eb-4af0-acb6-87f6e2733607", "ttlMs": 5000},
+  "body": {"action": "grasp", "target": "forceps", "params": {"reuseHeld": true}}
+}
+```
+
+**已持有镊子时的终态回包** `/device/scrub-nurse/v1/response`
+
+```json
+{
+  "Device": "scrub-nurse",
+  "type": "Response",
+  "timestamp": 1796536900060,
+  "sequenceId": 10,
+  "data": {"requestId": "4753f148-c7eb-4af0-acb6-87f6e2733607"},
+  "body": {
+    "action": "grasp",
+    "eventSeq": 2,
+    "state": "SUCCEEDED",
+    "code": "OK",
+    "message": "已持有目标器械，跳过抓取",
+    "result": {"target": "forceps", "gripConfirmation": "HELD_RECORD"}
+  }
+}
+```
+
+**② 递送指定器械** `/device/scrub-nurse/v1/command`
+
+仅在 `SUCCEEDED / OK`、目标匹配且确认值为 `ACTUATOR_ACK`、`TOOL_CONFIRMED` 或本次明确请求复用时的 `HELD_RECORD` 时发送。
+
+```json
+{
+  "Device": "scrub-nurse",
+  "type": "Command",
+  "timestamp": 1796536900100,
+  "sequenceId": 11,
+  "data": {"requestId": "3b63df0b-b55c-4552-a83b-dc5db3c9f2f1", "ttlMs": 5000},
+  "body": {"action": "deliver", "target": null, "params": {"expectedTarget": "forceps"}}
+}
+```
+
+递送前再次核对 `expectedTarget`。记录缺失或不符时返回 `REJECTED / PRECONDITION_FAILED`，不启动递送。器械不符时 `result.heldTarget` 表示当前持械。
 
 <details>
 <summary>回包匹配与中断规则</summary>
+
+每步最多等待 **120 秒**。拒绝、失败、超时、STOP、断线或结果未知时，取消自动递送。设备忙、未停稳或指令过期时仍拦截任务。
 
 控制台按设备、请求 ID、序号和动作匹配回包，只处理递增的 `eventSeq`。查询或迟到的回包不会恢复已中断的递送。关闭网页不会停止已提交的任务。
 
@@ -509,6 +610,8 @@ Broker 按有效心跳的接收时间计时。首次收到前显示「等待心�
 <a id="grasp"></a>
 
 ## 机械臂 1 · 抓取镊子
+
+单独抓取省略 `reuseHeld`。已有持械记录时拒绝重复抓取。
 
 **下发** `/device/scrub-nurse/v1/command`
 
@@ -566,6 +669,8 @@ Broker 按有效心跳的接收时间计时。首次收到前显示「等待心�
 <a id="deliver"></a>
 
 ## 机械臂 1 · 递送
+
+仅递送时填 `target=null`，省略 `params`。已有持械记录就递送当前器械。无记录时，`release` 模式拒绝，`test` 模式允许空手递送并保持夹爪原状。
 
 **下发** `/device/scrub-nurse/v1/command`
 

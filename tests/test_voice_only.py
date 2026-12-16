@@ -163,7 +163,7 @@ class VoiceOnly(unittest.TestCase):
                 packet = response(cmd, event, 'SUCCEEDED', 'OK', '', result)
                 console.on_message(None, None, SimpleNamespace(topic=PREFIX + 'response', retain=False,
                                    qos=1, payload=json.dumps(packet).encode()))
-            confirmed = {'stopped': True, 'motion_state': 'STOPPED'}
+            confirmed = dict(stopped=True, motion_state='STOPPED', gripperReleased=True, releaseAck='RELEASE_DONE', releaseStampNs=1)
             receive({**stop, 'sequenceId': 999}, 1, confirmed)
             receive(stop, 2, {})
             receive(stop, 1, confirmed)
@@ -201,7 +201,8 @@ class VoiceOnly(unittest.TestCase):
             self.assertEqual(stop['data']['ttlMs'], 5000)
             self.assertNotEqual(stop['data']['requestId'], cmd['data']['requestId'])
             receive(stop, 1, 'ACCEPTED')
-            receive(stop, 2, 'RUNNING')
+            receive(stop, 2, 'RUNNING', code='RELEASING')
+            self.assertGreater(link.stop_deadline, time.monotonic() + 10)
             link.next_query = link.stop_next_query = link.stop_deadline = 0
             link._tick()
             self.assertTrue(link.stop_unconfirmed)
@@ -213,7 +214,7 @@ class VoiceOnly(unittest.TestCase):
             link.peer_until = time.monotonic() + 90
             with self.assertRaisesRegex(ValueError, 'Stop not confirmed'):
                 link.send(action, link.revision)
-            confirmed = {'stopped': True, 'motion_state': 'STOPPED'}
+            confirmed = dict(stopped=True, motion_state='STOPPED', gripperReleased=True, releaseAck='RELEASE_DONE', releaseStampNs=1)
             receive(stop, 2, 'SUCCEEDED', confirmed)
             receive(stop, 4, 'SUCCEEDED', {})
             self.assertEqual(link.stop, stop)
@@ -248,7 +249,7 @@ class VoiceOnly(unittest.TestCase):
                 if case == 'stop':
                     stop = link.send({'action': 'stop', 'target': None}, None)
                     receive(response(stop, 1, 'SUCCEEDED', 'OK', 'stopped',
-                                     {'stopped': True, 'motion_state': 'STOPPED'}))
+                                     dict(stopped=True, motion_state='STOPPED', gripperReleased=True, releaseAck='RELEASE_DONE', releaseStampNs=1)))
                 elif case == 'timeout':
                     link.deadline = 0
                 elif case == 'heartbeat':
@@ -363,7 +364,8 @@ class VoiceOnly(unittest.TestCase):
                 second = decode(delivery.payload, DEVICE, 'Command')
                 self.assertNotEqual(second['data']['requestId'], cmd['data']['requestId'])
                 self.assertNotEqual(second['sequenceId'], cmd['sequenceId'])
-                self.assertEqual(second['body'], {'action': 'deliver', 'target': None})
+                self.assertEqual(second['body'], {'action': 'deliver', 'target': None,
+                                                  'params': {'expectedTarget': 'mayo_scissors'}})
                 cmd = second
             send(response(cmd, 2, 'SUCCEEDED', 'OK', 'done'))
             wait_for(lambda: self.link.pending is None)
@@ -376,5 +378,5 @@ class VoiceOnly(unittest.TestCase):
         stop = decode(msg.payload, DEVICE, 'Command')
         self.assertEqual(stop['body'], {'action': 'stop', 'target': None})
         send(response(stop, 1, 'SUCCEEDED', 'OK', 'confirmed',
-                      {'stopped': True, 'motion_state': 'STOPPED'}))
+                      dict(stopped=True, motion_state='STOPPED', gripperReleased=True, releaseAck='RELEASE_DONE', releaseStampNs=1)))
         wait_for(lambda: self.link.stop is None)
