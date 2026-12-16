@@ -19,6 +19,7 @@ from scope.calibrate.calib import object_points, solve, calibrate, main as calib
 from scope.calibrate.record import record, main as record_main
 from scope.camera import CameraFeed
 from scope.intrinsics import Intrinsics
+from scope.yolo import Detection
 from utilities.runtime.tasks import TaskState
 from utilities.runtime.status import Recorder
 from utilities.recording.server import RecordingArchive
@@ -277,7 +278,8 @@ class CameraCalibration(unittest.TestCase):
                     self.path.unlink()
                 else:
                     self.path.write_text(payload)
-                camera = CameraFeed(calibration_path=self.path, vision_enabled=False)
+                camera = CameraFeed(calibration_path=self.path, vision_enabled=False,
+                                    capture_width=640, capture_height=480)
                 frame = np.zeros((240, 320, 3), np.uint8)
                 capture = Mock()
                 capture.read.return_value = True, frame
@@ -286,6 +288,8 @@ class CameraCalibration(unittest.TestCase):
                 camera._capture(capture)
                 state = camera.status()
                 self.assertTrue(state['ready'])
+                self.assertEqual(state['configured_size'], (640, 480))
+                self.assertEqual(state['capture_size'], (320, 240))
                 self.assertTrue(state['calibration_error'])
                 self.assertFalse(state['calibration_available'])
                 with self.assertRaises(ValueError):
@@ -294,7 +298,8 @@ class CameraCalibration(unittest.TestCase):
     def test_live_semseg_switch_is_per_stream_and_preserves_correction(self):
         camera = CameraFeed(calibration_path=self.path)
         camera._capture_size = (640, 480)
-        camera.select_mode('full')
+        self.assertEqual(camera.status()['mode'], 'full')
+        self.assertEqual(camera.status()['stage']['status'], 'loading')
         revision = camera.select_undistort(True)['revision']
         frame = np.full((480, 640, 3), 36, np.uint8)
         mask = np.zeros(frame.shape[:2], np.uint8)
@@ -318,8 +323,24 @@ class CameraCalibration(unittest.TestCase):
         self.assertEqual(camera.recorder.event.call_args.kwargs['jpeg'], annotated)
         self.assertEqual(next(camera.frames(revision)), annotated)
         self.assertEqual(camera.status()['revision'], revision)
-        camera.select_mode('test')
+        self.assertEqual(camera.select_mode('test')['stage']['status'], 'inactive')
         self.assertEqual(list(clean_stream), [])
+
+    def test_dashboard_can_hide_test_boxes_without_changing_other_streams(self):
+        camera = CameraFeed(calibration_path=self.path)
+        revision = camera.select_mode('test')['revision']
+        frame = np.full((480, 640, 3), 36, np.uint8)
+        camera._detections = (revision, 10., [Detection(39, .85, (100, 80, 200, 300))], None)
+        capture = Mock()
+        capture.read.side_effect = [(True, frame), StopIteration]
+        with patch('scope.camera.time.monotonic', return_value=10.), self.assertRaises(StopIteration):
+            camera._capture(capture)
+        annotated = next(camera.frames(revision))
+        clean = next(camera.frames(revision, semseg=False))
+        self.assertNotEqual(annotated, clean)
+        self.assertEqual(clean, cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes())
+        self.assertEqual(next(camera.frames(revision)), annotated)
+        self.assertEqual(camera.status()['revision'], revision)
 
     def test_camera_stream_defaults_to_annotations(self):
         for query, enabled in [('', True), ('&semseg=0', False), ('&semseg=1', True)]:
@@ -359,11 +380,12 @@ class CameraCalibration(unittest.TestCase):
         np.testing.assert_array_equal(raw, original)
         self.assertFalse(np.array_equal(preview, raw))
         self.assertEqual(camera.status()['vision_status'], 'disabled')
+        self.assertEqual(camera.status()['stage']['status'], 'inactive')
 
     def test_full_mode_discards_inflight_results_and_resets_history_without_reloading(self):
         camera = CameraFeed(calibration_path=self.path)
         camera._capture_size = (640, 480)
-        camera.select_mode('full')
+        revision = camera.status()['revision']
         frame = np.zeros((480, 640, 3), np.uint8)
         detector, phase = Mock(), Mock(samples=1)
         detector.detect.return_value = []
@@ -372,28 +394,49 @@ class CameraCalibration(unittest.TestCase):
         def step(**kwargs):
             entered.set()
             resume.wait(3)
-            return [{'id': phase.step.call_count}]
+            phase_id = (1, 2, 2, 6)[phase.step.call_count - 1]
+            return [{'id': phase_id, 'prob': .7}, {'id': 3, 'prob': .2},
+                    {'id': 4, 'prob': .08}, {'id': 5, 'prob': .02}]
 
         phase.step.side_effect = step
         with patch('scope.camera.load_phase', return_value=phase) as load, \
                 patch('scope.camera.SurgicalDetector', return_value=detector) as create:
-            camera._raw = (1, 10., 1, None, frame)
+            camera._raw = (1, 10., revision, None, frame)
             camera._worker.start()
             camera._stage_worker.start()
             try:
                 self.assertTrue(entered.wait(3))
                 with camera._condition:
                     self.assertTrue(camera._condition.wait_for(lambda: camera._observation is not None, 3))
-                camera.select_undistort(True)
+                corrected = camera.select_undistort(True)['revision']
+                self.assertGreater(corrected, revision)
                 self.assertIsNone(camera.observation())
                 with camera._condition:
-                    camera._raw = (2, 10.1, 2, None, frame)
+                    camera._raw = (2, 10.1, corrected, None, frame)
                     camera._condition.notify_all()
                     resume.set()
                     self.assertTrue(camera._condition.wait_for(
                         lambda: camera._stage.get('captured_at') == 10.1 and camera._observation is not None, 3))
                     self.assertEqual(camera._stage['history'], [{'captured_at': 10.1, 'id': 2}])
-                    self.assertEqual(camera._observation.revision, 2)
+                    self.assertEqual(camera._observation.revision, corrected)
+                    camera._frame_id = 23
+                    with patch('scope.camera.time.monotonic', return_value=11.):
+                        stage = camera.status()['stage']
+                    self.assertEqual(stage['phase_elapsed_frames'], 21)
+                    self.assertEqual([p['id'] for p in stage['top3']], [2, 3, 4])
+                    self.assertEqual(stage['phases'][4]['prob'], .02)
+                    for frame_id, captured_at, expected in [(32, 11.2, 30), (62, 12.3, 0)]:
+                        camera._raw = (frame_id, captured_at, corrected, None, frame)
+                        camera._frame_id = frame_id
+                        camera._condition.notify_all()
+                        self.assertTrue(camera._condition.wait_for(
+                            lambda: camera._stage.get('captured_at') == captured_at, 3))
+                        with patch('scope.camera.time.monotonic', return_value=captured_at):
+                            self.assertEqual(camera.status()['stage']['phase_elapsed_frames'], expected)
+                    with patch('scope.camera.time.monotonic', return_value=16.):
+                        stale = camera.status()['stage']
+                        self.assertIsNone(stale['phase_elapsed_frames'])
+                        self.assertTrue(all(p['prob'] is None for p in stale['phases']))
                 detector.reset_flow.assert_called_once()
                 phase.reset.assert_called_once()
                 load.assert_called_once()

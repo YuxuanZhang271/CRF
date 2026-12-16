@@ -13,17 +13,7 @@
 #stage-content { color: var(--dim); margin-top: var(--pad); }
 #stage-status { color: var(--amber); }
 #stage-status[data-level="error"] { color: var(--red); }
-.stage-rail li { margin-block: var(--space); }
-.stage-index {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding-left: .45em;
-  width: 2em;
-  overflow: hidden;
-}
-.stage-time-track { width: 3px; height: 100%; }
-.stage-time-track span { display: block; background: var(--teal); }
+.stage-rail li { margin-block: var(--space); align-items: center; gap: .7em; }
 .stage-box {
   align-items: center;
   gap: 4px;
@@ -36,8 +26,10 @@
 .stage-score, .stage-elapsed { font: var(--body) var(--mono); color: var(--accent); }
 #camera-placeholder { max-width: min(76cqw, 50em); overflow-wrap: anywhere; }
 #live-status { flex: 1; min-width: 12em; overflow-wrap: anywhere; }
-#distortion-toggle { background: var(--inset); border-color: var(--edge); padding-inline: 12px; }
-#distortion-toggle[aria-pressed="true"] { color: var(--accent); }
+.live-task div { display: flex; gap: 5px; margin-right: var(--space); }
+.live-task dt { color: var(--dim); }
+.preview-actions button { background: var(--inset); border-color: var(--edge); padding-inline: 12px; }
+.preview-actions button[aria-pressed="true"] { color: var(--accent); border-color: currentColor; }
 @media (prefers-reduced-motion: no-preference) {
   #camera-feed { transition: transform .2s linear; }
 }
@@ -47,5 +39,4 @@
 @media (max-width: 780px) {
   .live-workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(290px, 60dvh) auto; }
   .scope-preview { grid-row: 1; }
-  .header-controls { margin-left: auto; }
 }

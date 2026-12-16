@@ -46,6 +46,7 @@ def runtime():
     node.cmd_interrupt.side_effect = interrupt
     flex.stop_acknowledged.side_effect = acknowledged
     camera = CameraFeed()
+    camera.select_mode('test')  # The tracking fixtures use the Test detector's bottle category.
     camera.wait_for_observation = Mock(return_value=object())
     server = SimpleNamespace(node=node, relay=Mock(), tasks=TaskState(), camera=camera,
                              recorder=Mock(), stopping=False, interrupting=False)
@@ -76,7 +77,8 @@ class Dashboard(unittest.TestCase):
         page = (app.STATIC_DIR / 'index.html').read_text(encoding='utf-8')
         css = (app.STATIC_DIR / 'platform.css').read_text(encoding='utf-8')
         routes = re.findall(r'(?:src|href)="(/(?:static|imgs)/[^"]+)"', page)
-        routes.extend('/static/' + url for url in re.findall(r'url\("([^"]+)"\)', css))
+        routes.extend('/static/' + url for url in re.findall(r'url\("([^"]+)"\)', css)
+                      if not url.startswith('data:'))
         for route in routes:
             with self.subTest(route=route):
                 file, mime = app.STATIC_ROUTES[route]
@@ -119,7 +121,7 @@ class Tracking(unittest.TestCase):
                     s.camera.select_category(39)
                 code = voice_track(s)['http_status'] if voice else s.coordinator.select(16)[1]
                 self.assertEqual(code, 200)
-                self.assertEqual(s.camera.wait_for_observation.call_args.args, (1, 39))
+                self.assertEqual(s.camera.wait_for_observation.call_args.args, (2, 39))
                 s.node.flex.set_tracking.assert_called_once_with(True, s.node)
                 self.assertEqual(s.tasks.snapshot()['phase'], 'running')
 
@@ -182,7 +184,7 @@ class Tracking(unittest.TestCase):
         response, code = s.coordinator.select(16, target='bottle')
         self.assertEqual(code, 503)
         self.assertEqual(response['arm'], 'unconfirmed')
-        self.assertEqual(s.camera.status()['revision'], 0)
+        self.assertEqual(s.camera.status()['revision'], 1)
         s.camera.wait_for_observation.assert_not_called()
 
 

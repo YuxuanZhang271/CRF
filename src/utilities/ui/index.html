@@ -18,12 +18,12 @@
       </svg>
       <h1>General Surgical Platform</h1>
     </div>
+    <div class="view-switch segmented" role="group" aria-label="Choose embodiment focus">
+      <button type="button" class="view-button" data-view="flex" aria-pressed="false"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h18v14H3zM16 5v14"/></svg>FlexEndo</button>
+      <button type="button" class="view-button" data-view="both" aria-pressed="true"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h18v14H3zM12 5v14"/></svg>Balance</button>
+      <button type="button" class="view-button" data-view="scrub" aria-pressed="false"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h18v14H3zM8 5v14"/></svg>ScrubNurse</button>
+    </div>
     <div class="top-actions">
-      <div class="view-switch segmented" role="group" aria-label="Choose embodiment focus">
-        <button type="button" class="view-button" data-view="flex" aria-pressed="false"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h18v14H3zM16 5v14"/></svg>FlexEndo</button>
-        <button type="button" class="view-button" data-view="both" aria-pressed="true"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h18v14H3zM12 5v14"/></svg>Balance</button>
-        <button type="button" class="view-button" data-view="scrub" aria-pressed="false"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h18v14H3zM8 5v14"/></svg>ScrubNurse</button>
-      </div>
       <button type="button" class="quiet-button" id="theme-toggle" aria-pressed="false">Light theme</button>
       <div class="header-controls" aria-label="Safety and perception controls">
         <button type="button" class="header-test" id="perception-toggle" disabled>MODE</button>
@@ -62,7 +62,10 @@
                 </div>
                 <div class="frame-labels frame-bottom">
                   <span id="frame-info">—</span>
-                  <button type="button" id="distortion-toggle" disabled aria-pressed="false">ORIGINAL</button>
+                  <div class="preview-actions">
+                    <button type="button" id="distortion-toggle" disabled aria-pressed="false">ORIGINAL</button>
+                    <button type="button" id="flex-overlay" disabled aria-pressed="false" aria-controls="camera-feed">SEMSEG</button>
+                  </div>
                 </div>
               </div>
               <div class="camera-controls">
@@ -114,7 +117,7 @@
           <section class="data-area" aria-label="FlexEndo state, controls, and tasks">
             <div class="subpanel control-panel">
               <div class="subpanel-heading"><h3>Arm controls</h3>
-                <button type="button" class="secondary" id="arm-reset" disabled>Reset arm</button>
+                <button type="button" class="reset-button" id="arm-reset" disabled>Reset arm</button>
               </div>
               <form class="limit-row" novalidate>
                 <label>Tip limit (°) <input type="number" id="arm-limit" list="arm-presets" min="10" step="1" required disabled></label>
@@ -137,7 +140,7 @@
             </div>
             <div class="subpanel control-panel">
               <div class="subpanel-heading"><h3>Flex controls</h3>
-                <button type="button" class="secondary" id="flex-return-zero" disabled>Return to zero</button>
+                <button type="button" class="reset-button" id="flex-return-zero" disabled>Reset flex</button>
               </div>
               <form class="limit-row" novalidate>
                 <label>Bend limit (°) <input type="number" id="flex-limit" list="flex-presets" min="30" step="1" required disabled></label>
@@ -203,7 +206,13 @@
                   <strong>RGB frame</strong>
                 </div>
                 <img class="sn-preview" id="sn-rgb" alt="Scrub Nurse rgb preview" hidden>
-                <div class="frame-labels frame-bottom"><span id="sn-rgb-status">Stream unavailable</span></div>
+                <svg id="sn-boxes" aria-hidden="true"></svg>
+                <div class="frame-labels frame-bottom">
+                  <span id="sn-rgb-status">Stream unavailable</span>
+                  <div class="preview-actions">
+                    <button type="button" id="sn-overlay" disabled aria-pressed="false" aria-controls="sn-boxes">BOXES</button>
+                  </div>
+                </div>
               </div>
               <div class="sensor-placeholder">
                 <div class="frame-labels"><span>DEPTH</span></div>
@@ -280,32 +289,41 @@
         <div class="embodiment-title">
           <h2 id="utilities-title"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10M11 6a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm6 6a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm-6 6a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z"/></svg>System</h2>
         </div>
+        <button type="button" class="mini-button" popovertarget="mic-settings" aria-label="Microphone" title="Microphone settings">
+          <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0ZM5 10v1a7 7 0 0 0 14 0v-1M12 18v4m-4 0h8"/></svg>
+          <span>Microphone</span>
+        </button>
+        <div id="mic-settings" popover role="dialog" aria-labelledby="mic-title">
+          <div class="utility-heading">
+            <h3 id="mic-title">Microphone settings</h3>
+            <button type="button" class="mini-button" popovertarget="mic-settings" popovertargetaction="hide">Close</button>
+          </div>
+          <fieldset id="mic-controls" disabled>
+            <legend>Microphones</legend>
+            <div class="mic-row">
+              <select id="mic-mode" aria-label="Microphone mode">
+                <option value="single">Single mic</option>
+                <option value="dual">Dual mic</option>
+              </select>
+              <span id="mic-status" role="status">Connecting…</span>
+              <button id="mic-apply" type="button">Apply</button>
+            </div>
+            <label>Primary<select id="mic-primary"></select></label>
+            <label hidden>Reference<select id="mic-reference"></select></label>
+          </fieldset>
+        </div>
+        <div class="recording-status-row">
+          <strong id="recording-status" hidden></strong>
+          <button class="mini-button" type="button" id="record" disabled aria-pressed="false">RECORD</button>
+        </div>
       </header>
       <div class="utility-grid">
         <article class="utility-card llm-utility">
-          <header class="utility-heading llm-heading">
+          <header class="utility-heading">
             <h3><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0ZM5 10v1a7 7 0 0 0 14 0v-1M12 18v4m-4 0h8"/></svg>LLM</h3>
-            <div class="llm-heading-actions">
-              <button class="mini-button" type="button" id="listen" disabled aria-pressed="false">LISTEN</button>
-            </div>
+            <p class="detail-line"><span id="llm-load-time">Loading…</span><span id="llm-trigger" role="status"></span></p>
+            <button class="mini-button" type="button" id="listen" disabled aria-pressed="false">LISTEN</button>
           </header>
-          <details class="microphones">
-            <summary>Microphones</summary>
-            <fieldset id="mic-controls" disabled>
-              <legend>Microphones</legend>
-              <div class="mic-row">
-                <select id="mic-mode" aria-label="Microphone mode">
-                  <option value="single">Single mic</option>
-                  <option value="dual">Dual mic</option>
-                </select>
-                <span id="mic-status" role="status">Connecting…</span>
-                <button id="mic-apply" type="button">Apply</button>
-              </div>
-              <label>Primary<select id="mic-primary"></select></label>
-              <label hidden>Reference<select id="mic-reference"></select></label>
-            </fieldset>
-          </details>
-          <p class="detail-line"><span id="llm-load-time">Loading…</span> · <span id="llm-trigger" role="status"></span></p>
           <div class="log-output" id="llm-output" role="log" aria-label="Speech recognition" tabindex="0"></div>
         </article>
 
@@ -319,13 +337,13 @@
           </header>
           <div id="surgical-stage">
             <p id="stage-status" class="detail-line" role="status">Waiting for SCOPE…</p>
-            <details id="stage-details" hidden>
-              <summary id="stage-summary">Surgical stage</summary>
-              <div id="stage-content">
-                <ol id="stage-rail" class="stage-rail" aria-label="Surgical stages"></ol>
-                <p id="stage-context"></p>
-              </div>
-            </details>
+            <div id="stage-content" hidden>
+              <ol id="stage-rail" class="phase-timeline" aria-label="Surgical phases"></ol>
+              <p id="stage-context" hidden title="Probability · elapsed Flex-Endo frames · elapsed / typical duration">
+                <span class="phase-current"></span>
+                <span class="phase-metrics"></span>
+              </p>
+            </div>
           </div>
           <div class="scope-control-row">
             <span id="category-count">YOLO</span>
@@ -334,34 +352,10 @@
           <div class="category-options" id="category-options" role="group" aria-label="SCOPE categories"></div>
         </article>
 
-        <article class="utility-card comm-utility">
-          <header class="utility-heading">
-            <h3><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M8 16a6 6 0 0 1 8 0M5 12a10 10 0 0 1 14 0M2 8a15 15 0 0 1 20 0M12 20h.01"/></svg>COMM</h3>
-          </header>
-          <div class="comm-metrics">
-            <div><span>Broker</span><strong id="broker-status">—</strong></div>
-            <div><span>Heartbeat age</span><strong id="heartbeat-age">—</strong></div>
-            <div title="Latest first reply (60 s) / current task duration at final response"><span>Reply / task</span>
-              <strong><span id="performance-mqtt">—</span> / <span id="task-duration">—</span></strong>
-            </div>
-            <div title="Missing task response events this session"><span>Seq gaps</span><strong id="event-gaps">—</strong></div>
-          </div>
-        </article>
-
-        <article class="utility-card rec-utility">
-          <header class="utility-heading">
-            <h3>REC <a href="/viewer" target="_blank" rel="noopener">Viewer ↗</a></h3>
-            <div class="recording-status-row">
-              <span class="recording-indicator" id="record-indicator"></span>
-              <strong id="recording-status">Checking…</strong>
-            </div>
-            <button class="mini-button" type="button" id="record" disabled>RECORD</button>
-          </header>
-        </article>
-
         <article class="utility-card console-utility">
           <header class="utility-heading">
             <h3><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m4 5 7 7-7 7m9 0h7"/></svg>Console</h3>
+            <a href="/viewer" target="_blank" rel="noopener">Recording viewer ↗</a>
           </header>
           <div class="log-output" id="console-output" role="log" aria-label="Console" tabindex="0"></div>
         </article>
@@ -369,12 +363,12 @@
         <article class="utility-card perf-utility" id="hardware-performance">
           <header class="utility-heading">
             <h3><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 17h4l4-11 4 14 3-10 2 7h3"/></svg>Performance</h3>
-            <button type="button" class="secondary" data-performance-metric="mqtt" aria-pressed="false">MQTT</button>
           </header>
           <div class="metric-picker segmented" role="group" aria-label="Performance metric">
             <button type="button" data-performance-metric="cpu" aria-pressed="true">CPU <strong id="performance-cpu">—</strong></button>
             <button type="button" data-performance-metric="ram" aria-pressed="false">RAM <strong id="performance-ram">—</strong></button>
             <button type="button" data-performance-metric="gpu" aria-pressed="false">GPU <strong id="performance-gpu">—</strong></button>
+            <button type="button" data-performance-metric="mqtt" aria-pressed="false">MQTT <strong id="mqtt-latency">—</strong></button>
           </div>
           <div class="performance-plot">
             <div class="plot-axis performance-axis"><span>100%</span><span>0%</span></div>
@@ -416,6 +410,7 @@
         <div id="llm-status"><dt>LLM</dt><dd>—</dd></div>
         <div id="scope-status"><dt>SCOPE</dt><dd>—</dd></div>
         <div id="comm-status"><dt>COMM</dt><dd>—</dd></div>
+        <div id="socket-status"><dt>Socket</dt><dd>—</dd></div>
       </dl>
     </div>
     <img class="lab-logo" src="/imgs/ABML_logo.png" alt="Advanced Bio-Medical Robotics Lab">

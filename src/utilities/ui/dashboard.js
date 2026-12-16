@@ -50,12 +50,52 @@ function lockScrub() {
   }
 }
 
+const scrubOverlay = document.getElementById('sn-overlay');
+const scrubBoxes = document.getElementById('sn-boxes');
+let showScrubBoxes = true;
+let boxesExpiry;
+scrubOverlay.addEventListener('click', () => {
+  showScrubBoxes = !showScrubBoxes;
+  scrubOverlay.setAttribute('aria-pressed', String(showScrubBoxes));
+  scrubBoxes.toggleAttribute('hidden', !showScrubBoxes);
+});
+
+// SVG's default aspect fit matches the RGB image's object-fit: contain.
+function renderScrubBoxes(frame, sample, received) {
+  clearTimeout(boxesExpiry);
+  scrubBoxes.replaceChildren();
+  scrubOverlay.disabled = !frame || sessionStopped;
+  scrubOverlay.setAttribute('aria-pressed', String(!scrubOverlay.disabled && showScrubBoxes));
+  scrubOverlay.title = frame ? 'Waiting for fresh instrument detections' : 'Waiting for RGB';
+  if (scrubOverlay.disabled || !sample || sample.stale || sample.body.status !== 'OK' ||
+      (sample.data.pairId != null && sample.data.pairId !== frame.pairId) ||
+      (sample.data.source.kind === 'simulator') !== Boolean(frame.simulated)) return;
+  // Unpaired ROS detections are latest-only. Expire even if the next poll stalls.
+  const remaining = 500 - Math.max(frame.age_s, sample.age_s) * 1000 - (performance.now() - received);
+  if (!(remaining > 0)) return;
+  scrubOverlay.title = 'Toggle instrument boxes on RGB';
+  scrubBoxes.setAttribute('viewBox', `0 0 ${frame.width} ${frame.height}`);
+  const fontSize = frame.width / 28;
+  for (const {target, confidence, obbPx} of sample.body.objects) {
+    const polygon = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
+    polygon.setAttribute('points', obbPx.map(point => point.join(',')).join(' '));
+    const label = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    label.setAttribute('font-size', fontSize);
+    label.setAttribute('x', Math.max(0, Math.min(...obbPx.map(([x]) => x))));
+    label.setAttribute('y', Math.max(fontSize, Math.min(...obbPx.map(([, y]) => y)) - fontSize / 4));
+    label.textContent = `${target.replaceAll('_', ' ')} ${Math.round(confidence * 100)}%`;
+    scrubBoxes.append(polygon, label);
+  }
+  boxesExpiry = setTimeout(() => scrubBoxes.replaceChildren(), remaining);
+}
+
 let streamSamples = {};
 const previewKeys = {};
-function streamPreview(channel, frame, status) {
+function streamPreview(channel, frame, status, instruments) {
   const image = document.getElementById('sn-' + channel);
   const label = document.getElementById('sn-' + channel + '-status');
   if (!frame) {
+    if (channel === 'rgb') renderScrubBoxes(null);
     previewKeys[channel] = null;
     image.onload = image.onerror = null;
     image.hidden = true;
@@ -63,15 +103,25 @@ function streamPreview(channel, frame, status) {
     label.textContent = status === 'Connected' ? 'Waiting for frames' : status || 'Stream disabled';
     return;
   }
-  if (previewKeys[channel] === frame.timestampNs || !image.complete) return;
+  if (!image.complete) return;
+  const received = performance.now();
+  if (previewKeys[channel] === frame.timestampNs) {
+    if (channel === 'rgb' && !image.hidden) renderScrubBoxes(frame, instruments, received);
+    return;
+  }
   previewKeys[channel] = frame.timestampNs;
   image.onload = () => {
     if (previewKeys[channel] !== frame.timestampNs) return;
     image.hidden = false;
+    if (channel === 'rgb') renderScrubBoxes(frame, instruments, received);
     label.textContent = (frame.simulated ? 'SIM · ' : '') + frame.width + '×' + frame.height +
       ' · #' + frame.sequenceId + (channel === 'depth' ? (frame.aligned === false ? ' · Raw' : ' · Aligned') + ' · 0–2 m' : '');
   };
-  image.onerror = () => { image.hidden = true; label.textContent = 'Frame unavailable'; };
+  image.onerror = () => {
+    if (channel === 'rgb') renderScrubBoxes(null);
+    image.hidden = true;
+    label.textContent = 'Frame unavailable';
+  };
   image.src = '/api/scrub-nurse/' + channel + '?stamp=' + frame.timestampNs;
 }
 
@@ -85,11 +135,14 @@ async function pollStreams() {
   renderScrubTelemetry(streamSamples);
   const channels = snapshot.channels || {};
   for (const channel of ['rgb', 'depth']) {
-    streamPreview(channel, snapshot.frames?.[channel], snapshot.errors?.[channel] || channels[channel]);
+    streamPreview(channel, snapshot.frames?.[channel], snapshot.errors?.[channel] || channels[channel],
+      streamSamples['perception.instrument']);
   }
   const summary = document.getElementById('sn-stream-summary');
   const simulated = Object.values(streamSamples).some(s => s.data.source.kind === 'simulator');
-  const online = Object.values(channels).filter(value => value === 'Connected').length;
+  const socket = socketStatus(snapshot);
+  renderChip('socket-status', socket);
+  const online = socket.online;
   summary.textContent = (simulated ? 'SIM · ' : '') + (online + '/5 streams');
   const details = document.getElementById('sn-stream-details');
   if (details.open) {
@@ -155,28 +208,15 @@ function renderScrubTelemetry(samples = {}) {
   show('pose', !hand?.stale && hand?.body.visible && hand.body.pose ? point(hand.body.pose) : null);
   show('phase', hand?.stale ? null : hand?.body.phase);
   show('hand-age', age(hand));
-  return simulated ? 'Simulation' : status;
 }
 
 function renderScrub(state) {
   scrubState = state;
   const online = state?.connection === 'Online';
   const task = state?.task;
-  document.getElementById('broker-status').textContent = state?.broker_connected ? 'Connected' : state?.connection || '—';
-  document.getElementById('heartbeat-age').textContent = Number.isFinite(state?.heartbeat_age_s)
-    ? `${state.heartbeat_age_s.toFixed(1)} s` : '—';
-  document.getElementById('task-duration').textContent = Number.isFinite(task?.duration_s)
-    ? `${task.duration_s.toFixed(1)} s` : '—';
-  document.getElementById('event-gaps').textContent = state?.event_gaps ?? '—';
-  const warning = state?.connection === 'Error' || state?.connection === 'Offline';
-  const detail = state?.reason || (online ? `Gateway heartbeat ${state.heartbeat_age_s}s ago` : 'Waiting for Scrub Nurse');
-  setStatusChip('comm-status', state?.connection || 'Unavailable', online ? 'ok' : warning ? 'error' : 'warning');
-  document.getElementById('comm-status').title = detail;
-  const feedback = renderScrubTelemetry(state?.telemetry || streamSamples);
-  setStatusChip('scrub-arm', online && task?.code === 'NOT_READY' ? 'Not ready' : feedback || 'Unknown',
-    feedback && feedback !== 'OK' ? 'warning' : '');
-  const motion = online && state.task_busy ? task?.state : null;
-  setStatusChip('scrub-motion', motion || '—', motion === 'UNKNOWN' ? 'warning' : motion ? 'active' : '');
+  const samples = state?.telemetry || streamSamples;
+  renderScrubTelemetry(samples);
+  const {detail, feedback} = renderScrubStatus(state, samples);
   const stop = state?.stop;
   const stopLine = document.getElementById('scrub-stop');
   if (!state && !stopLine.hidden) {
@@ -382,21 +422,24 @@ function writeOutput(source, message, level = 'info', record = true) {
 }
 
 const recordButton = document.getElementById('record');
+const recordingStatus = document.getElementById('recording-status');
 function renderRecording(state) {
   recordingReady = true;
   recordingActive = state.active;
-  document.getElementById('record-indicator').dataset.recording = String(recordingActive);
   recordButton.setAttribute('aria-pressed', String(recordingActive));
   recordButton.textContent = recordingActive ? 'STOP REC' : 'RECORD';
   recordButton.title = recordingActive ? 'Stop recording' : 'Start recording';
   recordButton.disabled = recordingPending || manualControlsLocked();
-  const label = document.getElementById('recording-status');
-  recordingClock = {at: performance.now(), state};
   const dropped = Object.values(state.dropped || {}).reduce((a, b) => a + b, 0);
-  label.textContent = state.error ? `Recording error: ${state.error}` :
-    `${recordingActive ? 'Recording' : state.session ? 'Saved' : 'Ready to record'}${dropped ? ` · ${dropped} dropped records` : ''}`;
-  label.title = state.session || '';
-  updateRecordingClock();
+  recordingClock = recordingActive ? {at: performance.now(), state} : null;
+  recordingStatus.hidden = !recordingActive && !state.error && !dropped;
+  recordingStatus.dataset.level = state.error || dropped ? 'error' : '';
+  recordingStatus.title = [state.error, dropped && `${dropped} dropped records`, state.session].filter(Boolean).join(' · ');
+  if (recordingActive) updateRecordingClock();
+  else {
+    recordingStatus.removeAttribute('aria-label');
+    recordingStatus.textContent = state.error ? 'Error' : dropped ? `${dropped} lost` : '';
+  }
   reportStatus('recording-error', 'RECORD', state.error || '', 'error');
   reportStatus('recording-drops', 'RECORD', dropped ? `${dropped} records dropped; disk writer could not keep up.` : '', 'error');
 }
@@ -404,15 +447,17 @@ function renderRecording(state) {
 function updateRecordingClock() {
   if (!recordingClock) return;
   const {state, at} = recordingClock;
-  if (state.error || !state.session) return;
-  const elapsed = (state.elapsed_s || 0) + (state.active ? (performance.now() - at) / 1000 : 0);
-  const duration = state.segment_seconds || 300;
-  const slice = Math.floor(elapsed / duration);
-  const seconds = Math.floor(elapsed % duration);
-  const timer = `${Math.floor(seconds / 60).toString().padStart(2, '0')}:${(seconds % 60).toString().padStart(2, '0')}`;
-  const drops = Object.values(state.dropped || {}).reduce((a, b) => a + b, 0);
-  document.getElementById('recording-status').textContent =
-    `${state.active ? 'Recording' : 'Saved'} · Slice ${String(slice).padStart(5, '0')} · ${timer}${drops ? ` · ${drops} dropped records` : ''}`;
+  const delta = (performance.now() - at) / 1000;
+  const elapsed = state.elapsed_s + delta;
+  const slice = state.slice_index + Math.floor((state.slice_elapsed_s + delta) / state.segment_seconds);
+  const parts = [Math.floor(elapsed / 60) % 60, Math.floor(elapsed % 60)];
+  if (elapsed >= 3600) parts.unshift(Math.floor(elapsed / 3600));
+  const timer = parts.map(part => String(part).padStart(2, '0')).join(':');
+  const text = `${timer}\n#${String(slice).padStart(5, '0')}`;
+  if (recordingStatus.textContent !== text) {
+    recordingStatus.textContent = text;
+    recordingStatus.setAttribute('aria-label', `Recording time ${timer}, slice ${slice}`);
+  }
 }
 setInterval(updateRecordingClock, 200);
 
@@ -457,8 +502,11 @@ async function pollRecording() {
     if (!stopping && !sessionStopped) {
       recordingReady = false;
       recordingClock = null;
-      document.getElementById('record-indicator').dataset.recording = 'false';
-      document.getElementById('recording-status').textContent = error.message;
+      recordingStatus.hidden = false;
+      recordingStatus.dataset.level = 'error';
+      recordingStatus.removeAttribute('aria-label');
+      recordingStatus.textContent = 'Offline';
+      recordingStatus.title = error.message;
       recordButton.disabled = true;
     }
   }
@@ -584,19 +632,21 @@ async function stopSession() {
   if (await post('/api/cmd/stop')) {
     sessionStopped = true;
     cameraImage.removeAttribute('src');
+    flexOverlay.disabled = true;
+    renderScrubBoxes(null);
     document.getElementById('camera-placeholder').textContent = 'Session ended';
-    document.getElementById('frame-info').textContent = '—';
+    renderFrameInfo({});
     document.getElementById('listen').disabled = true;
     document.getElementById('distortion-toggle').disabled = true;
     perceptionToggle.disabled = flowToggle.disabled = true;
     categoryButtons.forEach(button => { button.disabled = true; });
     recordingActive = false;
     recordingClock = null;
-    document.getElementById('record-indicator').dataset.recording = 'false';
+    recordingStatus.hidden = true;
     recordButton.disabled = true;
     recordButton.setAttribute('aria-pressed', 'false');
     recordButton.textContent = 'RECORD';
-    document.getElementById('recording-status').textContent = 'Session ended; recording is closing.';
+    recordButton.title = 'Session ended. Recording is closing.';
     setStatusChip('motion-status', 'Stopped', 'ok');
     writeOutput('APP', 'Local session stopped. Verify Scrub Nurse separately.', 'warning');
   } else {
@@ -673,7 +723,7 @@ async function pollState() {
     if (sessionStopped) return;
     stateFeedReady = false;
     renderMeasurements();
-    renderStatusBar({});
+    renderStatusBar(null);
     renderTask(null);
     document.getElementById('procedure-status').textContent = '';
     document.getElementById('task-status').title = 'Task status unavailable; manual controls locked.';
@@ -861,15 +911,12 @@ function renderMeasurements(s = {}) {
 }
 
 function setStatusChip(id, label, tone = '') {
-  const chip = document.getElementById(id);
-  chip.dataset.tone = tone;
-  chip.querySelector('dd').textContent = label;
+  renderChip(id, {label, tone});
 }
 
 function renderStatusBar(s) {
-  renderScrub(s.scrub_nurse);
-  const chips = systemStatus(s, {sessionStopped, stopping, interrupting, currentTask});
-  for (const [id, chip] of Object.entries(chips)) setStatusChip(id, chip.label, chip.tone);
+  renderScrub(s?.scrub_nurse);
+  renderFlexStatus(s, {sessionStopped, stopping, interrupting, currentTask});
 }
 
 function renderState(s) {
@@ -1195,7 +1242,7 @@ let viewRevision = -1;
 let categoryRequest = Promise.resolve();
 let categoryPending = 0;
 let categorySignature = '';
-let perceptionMode = 'test';
+let perceptionMode = 'full';
 const perceptionToggle = document.getElementById('perception-toggle');
 const flowToggle = document.getElementById('flow-toggle');
 perceptionToggle.addEventListener('click', () => {
@@ -1254,14 +1301,52 @@ flowToggle.addEventListener('click', () => {
   });
 });
 
+const flexOverlay = document.getElementById('flex-overlay');
+let showFlexOverlay = true;
+let previewCamera = null;
+flexOverlay.addEventListener('click', () => {
+  if (flexOverlay.disabled || !previewCamera) return;
+  showFlexOverlay = !showFlexOverlay;
+  renderFlexPreview(previewCamera);
+});
+
+function renderFlexPreview(camera) {
+  previewCamera = camera;
+  const enabled = camera.scope_enabled !== false;
+  const full = camera.mode !== 'test';
+  const hidden = enabled && !showFlexOverlay;
+  flexOverlay.disabled = !enabled || !camera.ready;
+  flexOverlay.textContent = full ? 'SEMSEG' : 'BOXES';
+  flexOverlay.setAttribute('aria-pressed', String(!flexOverlay.disabled && showFlexOverlay));
+  flexOverlay.title = !enabled ? 'SCOPE is disabled' : !camera.ready ? 'Waiting for camera' :
+    `${hidden ? 'Show' : 'Hide'} ${full ? 'segmentation' : 'boxes'} in this preview only`;
+  const label = full ? 'Full · masks' : 'Test · boxes';
+  const state = camera.vision_status === 'loading' ? ' · Loading…' : camera.vision_status === 'error' ? ' · Unavailable' : '';
+  document.getElementById('perception-mode-label').textContent = enabled
+    ? label + (hidden ? ' off' : '') + state : 'SCOPE disabled · Preview only';
+  if (camera.ready) {
+    const url = `/api/camera/stream?revision=${camera.revision}${hidden ? '&semseg=0' : ''}`;
+    if (cameraImage.getAttribute('src') !== url) cameraImage.src = url;
+  } else cameraImage.removeAttribute('src');
+}
+
+function renderFrameInfo(camera) {
+  const actual = camera.ready && camera.capture_size?.join(' × ');
+  const configured = camera.configured_size?.join(' × ');
+  const mismatch = actual && configured && actual !== configured;
+  const frameInfo = document.getElementById('frame-info');
+  frameInfo.textContent = actual
+    ? actual + (Number.isFinite(camera.stream_fps) ? ` · ${camera.stream_fps} fps` : '') : '—';
+  frameInfo.title = mismatch ? `Flex-Endo camera returned ${actual}. Configured for ${configured}.` : '';
+  reportStatus('camera-resolution', 'CAMERA', frameInfo.title, 'warning');
+}
+
 function renderPerception(camera) {
   renderCameraCorrection(camera, currentTask?.id === 16 || taskPending || categoryPending > 0 ||
     interrupting || stopping || sessionStopped);
-  perceptionMode = camera.mode || 'test';
+  perceptionMode = camera.mode || 'full';
   const scopeEnabled = scopeVisionEnabled = camera.scope_enabled !== false;
-  const vision = !scopeEnabled ? 'Disabled' : camera.error || camera.detection_error ? 'Error' :
-    ({ready:'Ready', loading:'Loading', error:'Error'})[camera.vision_status] || 'Unavailable';
-  setStatusChip('scope-status', vision, vision === 'Error' ? 'error' : vision === 'Ready' ? 'ok' : '');
+  renderChip('scope-status', scopeStatus(camera));
   const full = perceptionMode === 'full';
   const flowEnabled = scopeEnabled && camera.flow_enabled !== false;
   document.getElementById('category-options').dataset.mode = perceptionMode;
@@ -1277,20 +1362,9 @@ function renderPerception(camera) {
   flowToggle.title = scopeEnabled
     ? flowEnabled ? 'Disable optical-flow refinement' : 'Enable optical-flow refinement'
     : 'SCOPE is disabled for this session';
-  document.getElementById('perception-mode-label').textContent =
-    !scopeEnabled ? 'SCOPE disabled · Preview only' :
-      `${full ? 'Full · masks' : 'Test · boxes'}${camera.vision_status === 'loading' ? ' · Loading…' : camera.vision_status === 'error' ? ' · Unavailable' : ''}`;
+  renderFlexPreview(camera);
   renderSurgicalStage(camera);
-  const stage = camera.stage?.top3?.[0];
-  const details = document.getElementById('stage-details');
-  details.hidden = !full || !scopeEnabled || !stage;
-  if (!details.hidden) {
-    const phase = camera.stage.phases?.find(item => item.id === stage.id);
-    document.getElementById('stage-summary').textContent =
-      `Stage ${stage.id} · ${phase?.name || ''} · ${Math.round(stage.prob * 100)}%`;
-  }
-  document.getElementById('frame-info').textContent = camera.ready && camera.capture_size
-    ? camera.capture_size.join(' × ') + (Number.isFinite(camera.stream_fps) ? ` · ${camera.stream_fps} fps` : '') : '—';
+  renderFrameInfo(camera);
   document.getElementById('camera-placeholder').textContent = camera.error || 'Waiting for camera…';
   document.getElementById('category-count').textContent = scopeEnabled ? `YOLO · ${categoryButtons.size} classes` : 'Preview only';
   document.getElementById('detection').textContent = scopeEnabled
@@ -1311,14 +1385,8 @@ function renderCamera(camera) {
     selectedCategory === null ? 'Showing all categories.' :
     `Showing ${categoryButtons.get(selectedCategory)?.dataset.label.toLowerCase() || 'selected category'}.`);
 
-  const url = `/api/camera/stream?revision=${viewRevision}`;
-  if (camera.ready) {
-    reportStatus('camera-state', 'CAMERA', '');
-    if (cameraImage.getAttribute('src') !== url) cameraImage.src = url;
-  } else {
-    cameraImage.removeAttribute('src');
-    reportStatus('camera-state', 'CAMERA', camera.error || 'Waiting for a camera frame…', camera.error ? 'error' : 'info');
-  }
+  reportStatus('camera-state', 'CAMERA', camera.ready ? '' : camera.error || 'Waiting for a camera frame…',
+    camera.error ? 'error' : 'info');
 }
 
 cameraImage.addEventListener('error', () => {
@@ -1367,15 +1435,16 @@ async function pollCamera() {
     if (sessionStopped) return;
     scopeVisionEnabled = false;
     cameraImage.removeAttribute('src');
+    flexOverlay.disabled = true;
     document.getElementById('camera-placeholder').textContent = 'Camera unavailable';
-    document.getElementById('frame-info').textContent = '—';
-    document.getElementById('stage-details').hidden = true;
+    renderFrameInfo({});
+    document.getElementById('stage-content').hidden = true;
     document.getElementById('stage-status').hidden = false;
     document.getElementById('stage-status').textContent = 'Stage unavailable';
     document.getElementById('distortion-toggle').disabled = true;
     perceptionToggle.disabled = flowToggle.disabled = true;
     applyTaskLock();
-    setStatusChip('scope-status', 'Unavailable', 'warning');
+    renderChip('scope-status', scopeStatus(null));
     if (!stopping) reportStatus('camera-state', 'CAMERA', error.message, 'error');
   }
   if (!sessionStopped) setTimeout(pollCamera, 400);

@@ -1,21 +1,14 @@
-// Segmentation visibility is local to this view. Camera correction remains shared.
+// Annotation visibility is local to this view. Camera correction remains shared.
 (() => {
   const image = document.getElementById('camera-feed');
   const placeholder = document.getElementById('camera-placeholder');
   const status = document.getElementById('live-status');
   const mode = document.getElementById('perception-mode-label');
-  const semseg = document.getElementById('semseg-toggle');
-  let showMasks = true;
+  const overlay = document.getElementById('semseg-toggle');
+  let showOverlay = true;
   let revision = -1, camera = null, closed = false, timer = null;
   let request = null;
   let systemRequest = null, systemTimer = null, speechSequence = 0;
-
-  function renderChip(id, chip) {
-    const node = document.getElementById(id);
-    node.dataset.tone = chip.tone;
-    node.querySelector('dd').textContent = chip.label;
-    node.title = chip.title || chip.label;
-  }
 
   async function pollSystem() {
     systemRequest = new AbortController();
@@ -25,22 +18,19 @@
       if (!response.ok) throw new Error('Status unavailable');
       return response.json();
     };
-    const [robot, speech] = await Promise.allSettled([
-      read('/api/state'), read(`/api/llm?after=${speechSequence}`)
+    const [robot, speech, streams] = await Promise.allSettled([
+      read('/api/state'), read(`/api/llm?after=${speechSequence}`), read('/api/scrub-nurse/streams')
     ]);
     if (!closed) {
-      if (robot.status === 'fulfilled') {
-        for (const [id, chip] of Object.entries(systemStatus(robot.value))) renderChip(id, chip);
-        renderChip('task-status', taskStatus(robot.value.task));
-      } else {
-        for (const id of ['arm-status', 'flex-connection', 'motion-status', 'task-status']) {
-          renderChip(id, {label: 'Unavailable', tone: 'warning', title: 'Live system state unavailable.'});
-        }
-      }
+      renderFlexStatus(robot.value);
+      renderChip('task-status', taskStatus(robot.value?.task));
+      const snapshot = streams.status === 'fulfilled' ? streams.value : null;
+      renderChip('socket-status', socketStatus(snapshot));
+      renderScrubStatus(robot.value?.scrub_nurse, snapshot?.telemetry);
       if (speech.status === 'fulfilled') {
         speechSequence = speech.value.sequence ?? speechSequence;
         renderChip('llm-status', speechStatus(speech.value));
-      } else renderChip('llm-status', {label: 'Unavailable', tone: 'warning', title: 'Speech service status unavailable.'});
+      } else renderChip('llm-status', {label: 'Error', tone: 'error', title: 'Speech service status unavailable.'});
     }
     systemRequest = null;
     if (!closed) systemTimer = setTimeout(pollSystem, 200);
@@ -55,17 +45,17 @@
     placeholder.textContent = message;
     placeholder.hidden = false;
   }
-  function updateSemseg(state) {
-    const available = state?.scope_enabled !== false && state?.mode === 'full' && state.ready;
-    semseg.disabled = !available;
-    semseg.checked = available && showMasks;
-    semseg.parentElement.title = available ? 'Show segmentation masks and labels in this view only' :
-      state?.scope_enabled === false ? 'SCOPE is disabled' :
-      state && state.mode !== 'full' ? 'Segmentation is available in Full mode' : 'Waiting for camera';
+  function updateOverlay(state) {
+    const full = (state || camera)?.mode !== 'test';
+    overlay.textContent = full ? 'SEMSEG' : 'BOXES';
+    overlay.disabled = !state?.ready || state.scope_enabled === false;
+    overlay.setAttribute('aria-pressed', String(!overlay.disabled && showOverlay));
+    overlay.title = state?.scope_enabled === false ? 'SCOPE is disabled' : !state?.ready ? 'Waiting for camera' :
+      `${showOverlay ? 'Hide' : 'Show'} ${full ? 'segmentation masks' : 'boxes'} and labels in this view only`;
   }
-  semseg.addEventListener('change', () => {
-    if (semseg.disabled || !camera) return;
-    showMasks = semseg.checked;
+  overlay.addEventListener('click', () => {
+    if (overlay.disabled || !camera) return;
+    showOverlay = !showOverlay;
     render(camera);
   });
 
@@ -74,14 +64,14 @@
     revision = state.revision;
     camera = state;
     renderCameraCorrection(state);
-    updateSemseg(state);
+    renderChip('scope-status', scopeStatus(state));
+    updateOverlay(state);
     if (Number.isFinite(state.zoom)) {
       image.style.transform = `scale(${Math.min(2, Math.max(1, state.zoom))})`;
     }
     renderSurgicalStage(state);
-    const full = state.mode === 'full';
-    const hideMasks = full && state.scope_enabled !== false && !showMasks;
-    const label = hideMasks ? 'Full · masks off' : full ? 'Full · masks' : 'Test · boxes';
+    const hideOverlay = state.scope_enabled !== false && !showOverlay;
+    const label = (state.mode === 'test' ? 'Test · boxes' : 'Full · masks') + (hideOverlay ? ' off' : '');
     mode.textContent = state.scope_enabled === false ? 'SCOPE disabled · Preview only' :
       `${label}${state.vision_status === 'loading' ? ' · Loading…' : state.detection_error ? ' · Unavailable' : ''}`;
     if (!state.ready) {
@@ -90,14 +80,14 @@
       showStatus(message, Boolean(state.error));
       return;
     }
-    const url = `/api/camera/stream?revision=${revision}${hideMasks ? '&semseg=0' : ''}`;
+    const url = `/api/camera/stream?revision=${revision}${hideOverlay ? '&semseg=0' : ''}`;
     if (image.getAttribute('src') !== url) {
       placeholder.textContent = 'Connecting to camera…';
       placeholder.hidden = false;
       image.src = url;
     }
     showStatus(state.scope_enabled === false ? 'Live camera preview · SCOPE disabled' :
-      state.detection_error || (hideMasks ? 'Live camera preview' : 'Live annotated camera'), Boolean(state.detection_error));
+      state.detection_error || (hideOverlay ? 'Live camera preview' : 'Live annotated camera'), Boolean(state.detection_error));
   }
   image.addEventListener('load', () => { placeholder.hidden = true; });
   image.addEventListener('error', () => {
@@ -119,7 +109,8 @@
       clearImage('Live session disconnected. Reconnecting…');
       showStatus(error.message, true);
       mode.textContent = 'Disconnected';
-      updateSemseg(null);
+      renderChip('scope-status', scopeStatus(null));
+      updateOverlay(null);
       if (camera) renderCameraCorrection(camera, true);
       renderSurgicalStage({mode: camera?.mode, stage: {
         ...camera?.stage, status: 'waiting', top3: [], phase_elapsed_s: null,

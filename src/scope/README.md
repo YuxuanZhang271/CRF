@@ -16,7 +16,13 @@ The flex-endo profile in `config/flex-endo.example.json` selects camera index/fo
 
 `-NoSCOPE` keeps the camera feed available but does not start YOLO or stage inference. It also disables tracking and SCOPE controls. This is different from disconnecting the camera.
 
-For Test mode, copy `yolov8n.pt` to `models/scope/yolov8n.pt` after cloning. Git ignores the checkpoint. Full mode requires the paired Gastro28 segmentation and temporal checkpoints. Tracking requires a fresh observation for the selected category.
+SCOPE starts in **Full mode** using the paired Gastro28 segmentation and temporal checkpoints. To switch to Test mode, place `yolov8n.pt` in `models/scope/` and click **FULL MODE** in the dashboard. Git ignores the checkpoint. Tracking requires a fresh observation for the selected category.
+
+The Flex-Endo preview reports the actual capture dimensions and warns if they differ from the profile. Scrub-Nurse RGB and depth frames carry their own dimensions independently.
+
+On both the dashboard and the live view, **SEMSEG** in Full mode and **BOXES** in Test mode toggle Flex-Endo annotations. Each view starts with annotations enabled and keeps its own setting across mode changes. These display choices leave inference, tracking, distortion correction and recorded frames unchanged.
+
+In the dashboard phase timeline, each circle fills to the model's probability for that phase. The line to the next phase shows elapsed time relative to the current phase's typical duration. The active phase readout shows probability, elapsed Flex-Endo frames (`fr`), and elapsed / typical seconds. The frame count starts at zero on the first frame of each recognized phase and follows the Flex-Endo frame counter between predictions. The live view keeps elapsed time inside the circles.
 
 ## Camera intrinsics and distortion correction
 

@@ -33,7 +33,7 @@ def _preview_jpeg(frame):
 
 
 class _Preview:
-    """One published frame. Only live viewers hiding masks need the second JPEG."""
+    """One published frame. Only viewers hiding annotations need the second JPEG."""
 
     def __init__(self, jpeg, clean_frame, grid):
         self.jpeg = jpeg
@@ -41,7 +41,7 @@ class _Preview:
         self.grid = grid
 
     @cached_property
-    def without_semseg(self):
+    def without_annotations(self):
         if self.clean_frame is None:
             return self.jpeg
         preview = self.clean_frame
@@ -77,11 +77,11 @@ class CameraFeed:
         self.capture_height = capture_height
         self.capture_fps = capture_fps
         self.capture_fourcc = capture_fourcc
-        self._mode = "test"
+        self._mode = "full"
         self._mode_revision = 0
         self._flow_enabled = True
         self._vision_state = "loading" if vision_enabled else "disabled"
-        self._stage = {"status": "inactive", "top3": [], "samples": 0,
+        self._stage = {"status": "loading" if vision_enabled else "inactive", "top3": [], "samples": 0,
                        "captured_at": None, "history": [], "error": None}
         self._tips = {}
         self._tips_error = None
@@ -199,7 +199,7 @@ class CameraFeed:
         self._correction_revision += 1
         self._revision += 1
         self._latest = self._raw = self._observation = self._detections = None
-        if self._mode == "full" and self._stage["status"] != "error":
+        if self.vision_enabled and self._mode == "full" and self._stage["status"] != "error":
             self._stage = {"status": "waiting", "top3": [], "samples": 0,
                            "captured_at": None, "history": [], "error": None}
         self._condition.notify_all()
@@ -267,8 +267,13 @@ class CameraFeed:
         started = stage.get('phase_started_at')
         stage['phase_elapsed_s'] = (max(0., time.monotonic() - started)
                                     if stage['status'] == 'ready' and started is not None else None)
+        first_frame = stage.pop('phase_start_frame', None)
+        stage['phase_elapsed_frames'] = (max(0, self._frame_id - first_frame)
+                                         if stage['status'] == 'ready' and first_frame is not None else None)
         top = stage['top3']
-        stage.update(phases=[{'id': i, 'name': name, 'duration_s': PHASE_DURATIONS_S[i - 1]}
+        probabilities = stage.pop('probabilities', {})
+        stage.update(phases=[{'id': i, 'name': name, 'duration_s': PHASE_DURATIONS_S[i - 1],
+                              'prob': probabilities.get(i) if top else None}
                              for i, name in enumerate(PHASE_NAMES, 1)],
                      tip=self._tips.get(str(top[0]['id']), '') if top else '',
                      tips_error=self._tips_error)
@@ -282,6 +287,7 @@ class CameraFeed:
                 "calibration_error": self._calibration_error,
                 "calibration_path": self.calibration_path,
                 "categories": category_metadata(self._mode) if self.vision_enabled else [],
+                "configured_size": (self.capture_width, self.capture_height),
                 "capture_size": self._capture_size, "stream_fps": self._stream_fps,
                 "vision_status": self._vision_state,
                 "stage": stage,
@@ -303,7 +309,7 @@ class CameraFeed:
             if semseg:
                 yield preview.jpeg
             else:
-                jpeg = preview.without_semseg
+                jpeg = preview.without_annotations
                 with self._condition:
                     if self._closed or self._error or self._revision != revision:
                         return
@@ -399,7 +405,7 @@ class CameraFeed:
                         self._stream_fps = round(window_frames / (captured_at - window_start), 1)
                         window_start, window_frames = captured_at, 0
                 self._frame_id = frame_id
-                self._latest = _Preview(jpeg, frame if mode == "full" else None,
+                self._latest = _Preview(jpeg, frame if self.vision_enabled else None,
                                         self._intrinsics if correct else None)
                 self._condition.notify_all()
             if self.recorder is not None:
@@ -508,7 +514,7 @@ class CameraFeed:
     def _run_stage(self):
         phase, epoch, last_sample = None, -1, None
         correction = -1
-        active_stage, phase_started_at = None, None
+        active_stage, phase_started_at, phase_start_frame = None, None, None
         history = []
         while True:
             with self._condition:
@@ -527,7 +533,7 @@ class CameraFeed:
             try:
                 if changed:
                     phase, last_sample, history = None, None, []
-                    active_stage, phase_started_at = None, None
+                    active_stage, phase_started_at, phase_start_frame = None, None, None
                     if mode == "full":
                         phase = load_phase(self.surgical_model, self.temporal_model)
                         with self._condition:
@@ -540,18 +546,20 @@ class CameraFeed:
                 if reset_geometry or (last_sample is not None and captured_at - last_sample > 2.5):
                     phase.reset()
                     history = []
-                    active_stage, phase_started_at = None, None
+                    active_stage, phase_started_at, phase_start_frame = None, None, None
                 last_sample = captured_at
-                top3 = phase.step(frame_bgr=frame)
+                ranked = phase.step(frame_bgr=frame)
+                top3 = ranked[:3]
                 if top3[0]['id'] != active_stage:
-                    active_stage, phase_started_at = top3[0]['id'], captured_at
+                    active_stage, phase_started_at, phase_start_frame = top3[0]['id'], captured_at, frame_id
                 history = (history + [{'captured_at': captured_at, 'id': top3[0]['id']}])[-120:]
                 with self._condition:
                     if (self._closed or self._error or epoch != self._mode_revision
                             or correction != self._correction_revision):
                         continue
                     self._stage = {'status': 'ready', 'top3': top3, 'samples': phase.samples,
-                                   'phase_started_at': phase_started_at,
+                                   'probabilities': {item['id']: item['prob'] for item in ranked},
+                                   'phase_started_at': phase_started_at, 'phase_start_frame': phase_start_frame,
                                    'captured_at': captured_at, 'history': history, 'error': None}
                     self._condition.notify_all()
                 if self.recorder is not None:

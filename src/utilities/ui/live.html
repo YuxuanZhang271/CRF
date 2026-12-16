@@ -21,10 +21,6 @@
     <h2>Live surgical view</h2>
     <div class="header-controls">
       <button type="button" class="quiet-button" id="theme-toggle" aria-pressed="false">Light theme</button>
-      <label class="display-switch" title="Segmentation is available in Full mode">
-        <input type="checkbox" role="switch" id="semseg-toggle" aria-controls="camera-feed" disabled>
-        SemSeg
-      </label>
     </div>
   </header>
   <main class="viewer-frame live-workspace">
@@ -56,11 +52,15 @@
       </div>
       <div class="camera-controls">
         <p id="live-status" role="status">Connecting to the live session…</p>
-        <button id="distortion-toggle" type="button" aria-pressed="false" disabled title="Waiting for camera calibration">ORIGINAL</button>
+        <dl class="live-task"><div id="task-status" role="status"><dt>Task</dt><dd>—</dd></div></dl>
+        <div class="preview-actions">
+          <button id="distortion-toggle" type="button" aria-pressed="false" disabled title="Waiting for camera calibration">ORIGINAL</button>
+          <button id="semseg-toggle" type="button" aria-controls="camera-feed" aria-pressed="false" disabled>SEMSEG</button>
+        </div>
       </div>
     </section>
   </main>
-  <footer class="status-bar" aria-label="Live system status">
+  <footer class="status-bar" aria-label="System status">
     <div class="status-groups">
       <section>
         <h3>Flex-Endo</h3>
@@ -68,11 +68,20 @@
           <div id="flex-connection"><dt>Flex</dt><dd>—</dd></div>
           <div id="arm-status"><dt>Arm</dt><dd>—</dd></div>
           <div id="motion-status"><dt>Motion</dt><dd>—</dd></div>
-          <div id="task-status" role="status"><dt>Task</dt><dd>—</dd></div>
+        </dl>
+      </section>
+      <section title="A gateway heartbeat provides no arm feedback">
+        <h3>Scrub-Nurse</h3>
+        <dl>
+          <div id="scrub-arm"><dt>Arm</dt><dd>—</dd></div>
+          <div id="scrub-motion"><dt>Motion</dt><dd>—</dd></div>
         </dl>
       </section>
       <dl>
         <div id="llm-status"><dt>LLM</dt><dd>—</dd></div>
+        <div id="scope-status"><dt>SCOPE</dt><dd>—</dd></div>
+        <div id="comm-status"><dt>COMM</dt><dd>—</dd></div>
+        <div id="socket-status"><dt>Socket</dt><dd>—</dd></div>
       </dl>
     </div>
     <img class="lab-logo" src="/imgs/ABML_logo.png" alt="Advanced Bio-Medical Robotics Lab">

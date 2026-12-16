@@ -10,6 +10,8 @@ Streaming comes on with the normal integrated [Windows launcher](../../../README
 2. On Ubuntu use the same `ros2 launch sn_bringup full_system.launch.py` command and MQTT arguments as before. For a broker on Windows, pass the Windows interface address as `mqtt_host` and its port as `mqtt_port`. The original ROS defaults point at localhost. Both normal commands can operate physical hardware.
 3. Look for **5/5 streams** in the Scrub Nurse header. Select it for channel and sample details. A socket can be connected while its ROS producer has no data. The depth label distinguishes native from aligned depth. The preview maps 0–2 m to colour and leaves zero samples black.
 
+The dashboard and live view show **Socket** beside **COMM**. Socket reports the five WebSocket channels from the Ubuntu observer. Hover over it for individual channel states and connection errors. **Partial 4/5** means four channels are connected. **Retrying** means all channels are down and the receiver is reconnecting. A connected channel can still be waiting for samples. COMM reports the MQTT gateway independently.
+
 ### Ubuntu deployment
 
 Use the complete checkout on Ubuntu. The ROS Python environment needs `websockets>=15,<18`, Paho MQTT, OpenCV and the existing ROS dependencies listed below. Windows uses the dependencies in [pyproject.toml](../../../pyproject.toml). In the built ROS workspace, install the [launch extension](../../scrub_nurse_robo/ros2_ws/install_streaming.py) once after building or reinstalling `sn_bringup`.
@@ -83,6 +85,8 @@ The preserved controller does not expose every internal result as a ROS topic. T
 | `/instrument/detections` | `perception.instrument` | `{"status":"OK","counts":{},"objects":[]}` |
 | `/handoff/status` | `perception.handoff` | `{"inRegion":true,"tracking":true}` |
 | `/perception/performance` | `system.performance` | `{"inferenceMs":12.4}` |
+
+The dashboard's **BOXES** button toggles instrument outlines on the RGB preview. The optional `/instrument/detections` producer supplies `objects` with a `target`, `confidence` and four `obbPx` corners in RGB pixel coordinates. When a pair ID is present, the overlay requires a matching RGB pair. For unpaired observations it uses the latest available detections. Both the frame and detections must be less than 500 ms old. The overlay leaves depth and recordings unchanged.
 
 ## Wire format and recording
 

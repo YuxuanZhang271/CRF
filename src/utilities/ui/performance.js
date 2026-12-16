@@ -13,12 +13,13 @@
   const gib = value => Number.isFinite(value) ? `${(value / 1073741824).toFixed(1)} GB` : '—';
 
   let latency = [];
-  const mqtt = get('performance-mqtt');
+  const mqtt = get('mqtt-latency');
   function updateLatency(samples) {
     if (!mqtt) return;
     latency = samples || [];
     const last = latency.at(-1);
-    mqtt.textContent = last ? `${last.ms.toFixed(1)} ms` : '—';
+    mqtt.textContent = !last ? '—' : last.ms >= 1000
+      ? `${(last.ms / 1000).toFixed(1)} s` : `${last.ms.toFixed(1)} ms`;
     mqtt.title = last ? `Last first reply ${last.age_s.toFixed(1)} s ago` : 'No first reply in the last 60 s';
   }
 

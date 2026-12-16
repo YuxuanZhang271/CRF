@@ -4,6 +4,8 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
+const statusScript = fs.readFileSync(path.join(__dirname, '../src/utilities/ui/status.js'), 'utf8');
+
 function panel() {
   const ui = path.join(__dirname, '../src/utilities/ui');
   const html = fs.readFileSync(path.join(ui, 'index.html'), 'utf8');
@@ -11,12 +13,12 @@ function panel() {
   const elements = {};
   function getElementById(id) {
     assert.ok(html.includes('id="' + id + '"'));
-    return elements[id] ??= {dataset: {}};
+    return elements[id] ??= {dataset: {}, addEventListener() {}, querySelector() { return this; }};
   }
   const document = {getElementById, querySelectorAll: () => []};
   const context = vm.createContext({document, manualControlsLocked: () => false,
-    freedriveBusy: false, freedrivePending: false,
-    setStatusChip: (id, label) => { getElementById(id).textContent = label; }});
+    freedriveBusy: false, freedrivePending: false});
+  vm.runInContext(statusScript, context);
   // Run the dashboard's remote controls without starting its camera or HTTP polling.
   vm.runInContext(js.slice(js.indexOf('const scrubTool ='), js.indexOf('async function submitScrub')), context);
   return {render: context.renderScrub, elements};
@@ -25,20 +27,43 @@ function panel() {
 test('stream diagnostics display the endpoint and clear failures after reconnection', async () => {
   const js = fs.readFileSync(path.join(__dirname, '../src/utilities/ui/dashboard.js'), 'utf8');
   const elements = {};
-  const document = {getElementById: id => elements[id] ??= {open: true, removeAttribute() {}}};
+  const document = {getElementById: id => elements[id] ??= {
+    open: true, removeAttribute() {}, dataset: {}, querySelector() { return this; }
+  }};
   const snapshot = {channels: {rgb: 'Disconnected'}, endpoint: {host: '127.0.0.1', port: 8765},
     errors: {rgb: 'Connection timed out'}};
-  const context = vm.createContext({document, sessionStopped: true, AbortSignal, renderScrubTelemetry() {},
+  const context = vm.createContext({document, sessionStopped: true, AbortSignal, renderScrubTelemetry() {}, renderScrubBoxes() {},
     fetch: async () => ({ok: true, json: async () => snapshot})});
+  vm.runInContext(statusScript, context);
   vm.runInContext(js.slice(js.indexOf('let streamSamples'), js.indexOf('function renderScrubTelemetry')), context);
   await context.pollStreams();
   assert.match(elements['sn-stream-metrics'].textContent, /127\.0\.0\.1 · TCP 8765/);
   assert.equal(elements['sn-rgb-status'].textContent, 'Connection timed out');
+  assert.equal(elements['socket-status'].textContent, 'Retrying');
+  assert.match(elements['socket-status'].title, /Connection timed out/);
   snapshot.errors = {};
   snapshot.channels.rgb = 'Connected';
   await context.pollStreams();
   assert.doesNotMatch(elements['sn-stream-metrics'].textContent, /timed out/);
   assert.equal(elements['sn-rgb-status'].textContent, 'Waiting for frames');
+  assert.equal(elements['socket-status'].textContent, 'Connected');
+  assert.doesNotMatch(elements['socket-status'].title, /timed out/);
+});
+
+test('Socket distinguishes discovery, partial connections, disabled streaming and failed polling', () => {
+  const {socketStatus} = vm.runInNewContext(statusScript + '\n({socketStatus})');
+  assert.equal(socketStatus(null).label, 'Unavailable');
+  assert.equal(socketStatus({channels: {}}).label, 'Disabled');
+  assert.equal(socketStatus({channels: {rgb: 'Token required'}}).label, 'Token required');
+  const channels = {rgb: 'Discovering', depth: 'Discovering'};
+  assert.equal(socketStatus({channels}).label, 'Discovering');
+  assert.equal(socketStatus({channels}).tone, 'warning');
+  assert.equal(socketStatus({channels, endpoint: {host: '127.0.0.1'}}).label, 'Connecting');
+  const partial = socketStatus({channels: {robot: 'Connected', perception: 'Connected',
+    system: 'Connected', rgb: 'Connected', depth: 'Disconnected'}});
+  assert.equal(partial.label, 'Partial 4/5');
+  assert.equal(partial.tone, 'warning');
+  assert.match(partial.title, /depth · Disconnected/);
 });
 
 test('a pending STOP locks new commands without reactivating a finished action', () => {

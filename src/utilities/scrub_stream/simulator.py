@@ -30,9 +30,6 @@ def simulate(pub):
         if tick % 25 == 0:
             pub.sample('robot.gripper', dict(command='RESET', state='UNKNOWN'), ns, '/gripper/state')
             pub.sample('robot.status', dict(motion='SIMULATED', ready=None, speedScaling=.8), ns, '/status')
-            pub.sample('perception.instrument', dict(status='OK', counts={'forceps': 1}, objects=[
-                dict(target='forceps', confidence=.94, obbPx=[[80,90],[160,90],[160,120],[80,120]],
-                     keypoints=None)]), ns, '/instrument/detections', 'camera1', str(ns))
             pub.sample('perception.grasp', dict(target='forceps', pose=pose, depthM=.45), ns, '/target_grasp_pose', 'camera1')
             pub.sample('camera.calibration', dict(intrinsics=[500,0,320,0,500,180,0,0,1], depthScaleM=.001),
                        ns, '/camera/info')
@@ -44,9 +41,12 @@ def simulate(pub):
             center = (320 + int(180*math.sin(t)), 180)
             cv2.circle(rgb, center, 55, (170,220,40), -1)
             cv2.circle(depth, center, 55, 320, -1)
-            cv2.rectangle(rgb, (80,90), (160,120), (230,180,40), 2)
+            cv2.rectangle(rgb, (80,90), (160,120), (230,180,40), -1)
             cv2.putText(rgb, 'SIMULATION  %05d' % tick, (25,320), 0, .8, (255,255,255), 2)
             pub.images(rgb, depth, ns, ns)
+            pub.sample('perception.instrument', dict(status='OK', counts={'forceps': 1}, objects=[
+                dict(target='forceps', confidence=.94, obbPx=[[80,90],[160,90],[160,120],[80,120]],
+                     keypoints=None)]), ns, '/instrument/detections', 'camera1', str(ns))
         tick += 1
         pub.done.wait(max(0, start + tick/50 - time.monotonic()))
 

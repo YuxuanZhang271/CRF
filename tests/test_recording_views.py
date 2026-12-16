@@ -39,6 +39,8 @@ class RecordingViews(unittest.TestCase):
             mime, content = get(path)
             if mime.startswith('text/css'):
                 for font in re.findall(r'url\("([^"]+)"\)', content.decode()):
+                    if font.startswith('data:'):
+                        continue
                     self.assertEqual(get('/static/' + font)[0], 'font/woff2')
 
     def test_legacy_voice_events_share_a_window_boundary(self):

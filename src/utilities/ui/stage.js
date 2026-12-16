@@ -1,7 +1,7 @@
 // Shared surgical-stage presentation for the dashboard and passive live view.
 function renderSurgicalStage(camera) {
   const scopeEnabled = camera.scope_enabled !== false;
-  const full = camera.mode === 'full';
+  const full = scopeEnabled && camera.mode === 'full';
   const stage = camera.stage || {status: 'inactive', phases: [], top3: []};
   const panel = document.getElementById('surgical-stage');
   panel.dataset.inactive = String(!full);
@@ -17,69 +17,119 @@ function renderSurgicalStage(camera) {
   const percent = value => value > 0 && value < .01 ? '<1%' : `${Math.round(value * 100)}%`;
   const elapsed = active !== null && Number.isFinite(stage.phase_elapsed_s) ? Math.max(0, stage.phase_elapsed_s) : null;
   const rail = document.getElementById('stage-rail');
-  rail.replaceChildren();
-  for (const phase of stage.phases || []) {
-    const item = document.createElement('li');
+  if (rail.classList.contains('phase-timeline')) {
+    document.getElementById('stage-content').hidden = !full || !stage.phases?.length;
+    renderPhaseTimeline(rail, stage.phases || [], top, elapsed, percent, stage.phase_elapsed_frames);
+    return;
+  }
+  // Keep the waterline mounted across polls so the wave animation stays continuous.
+  const phases = stage.phases || [];
+  while (rail.children.length > phases.length) rail.lastElementChild.remove();
+  for (const [position, phase] of phases.entries()) {
+    let item = rail.children[position];
+    if (!item) {
+      item = document.createElement('li');
+      item.innerHTML = `
+        <span class="stage-index">
+          <span class="stage-number"></span>
+          <span class="stage-time-track" role="progressbar" aria-valuemin="0"><span></span></span>
+        </span>
+        <div class="stage-box">
+          <span class="stage-name"></span>
+          <span class="stage-score"></span>
+          <span class="stage-box-confidence" aria-hidden="true"></span>
+          <span class="stage-elapsed"></span>
+        </div>`;
+      rail.appendChild(item);
+    }
     const passed = active !== null && phase.id < active;
+    const current = phase.id === active;
     item.dataset.passed = String(passed);
-    const index = document.createElement('span');
-    index.className = 'stage-index';
-    const number = document.createElement('span');
-    number.className = 'stage-number';
-    number.textContent = phase.id;
-    index.appendChild(number);
-    const track = document.createElement('span');
-    track.className = 'stage-time-track';
-    const timeFill = document.createElement('span');
-    timeFill.style.height = '0%';
+    if (current) item.setAttribute('aria-current', 'step');
+    else item.removeAttribute('aria-current');
+    item.querySelector('.stage-number').textContent = phase.id;
+
     const duration = phase.duration_s;
     const hasDuration = Number.isFinite(duration) && duration > 0;
-    if (passed) {
-      timeFill.style.height = '100%';
-      track.setAttribute('role', 'progressbar');
-      track.setAttribute('aria-label', `${phase.name}: earlier than the current stage`);
-      track.setAttribute('aria-valuemin', '0');
-      track.setAttribute('aria-valuemax', '100');
-      track.setAttribute('aria-valuenow', '100');
-      track.setAttribute('aria-valuetext', 'Full: earlier than the current recognized stage');
-    } else if (phase.id === active && elapsed !== null && hasDuration) {
-      timeFill.style.height = `${Math.min(100, elapsed / duration * 100)}%`;
-      track.setAttribute('role', 'progressbar');
-      track.setAttribute('aria-label', `${phase.name}: elapsed time against statistical duration`);
-      track.setAttribute('aria-valuemin', '0');
-      track.setAttribute('aria-valuemax', String(duration));
-      track.setAttribute('aria-valuenow', String(Math.min(duration, elapsed)));
-      track.setAttribute('aria-valuetext', `${Math.floor(elapsed)} seconds elapsed / ${duration} seconds statistical duration`);
-    } else track.setAttribute('aria-hidden', 'true');
-    track.appendChild(timeFill);
-    index.appendChild(track);
-    const box = document.createElement('div');
-    box.className = 'stage-box';
-    if (hasDuration) box.title = `Statistical duration: ${duration} s`;
-    const label = document.createElement('span');
-    label.className = 'stage-name';
-    label.textContent = phase.name;
-    const score = document.createElement('span');
-    score.className = 'stage-score';
+    const timed = current && hasDuration && elapsed !== null;
+    const track = item.querySelector('.stage-time-track');
+    track.hidden = !passed && !timed;
+    track.toggleAttribute('data-wave', timed && elapsed > 0 && elapsed < duration);
+    if (!track.hidden) {
+      const max = passed ? 100 : duration;
+      const value = passed ? 100 : Math.min(duration, elapsed);
+      track.firstElementChild.style.height = `${value / max * 100}%`;
+      track.setAttribute('aria-label', phase.name);
+      track.setAttribute('aria-valuemax', String(max));
+      track.setAttribute('aria-valuenow', String(value));
+      track.setAttribute('aria-valuetext', passed ? 'Earlier than the current recognized stage' :
+        `${Math.floor(elapsed)} seconds elapsed / ${duration} seconds statistical duration`);
+    }
+
+    const box = item.querySelector('.stage-box');
+    box.title = hasDuration ? `Statistical duration: ${duration} s` : '';
+    box.querySelector('.stage-name').textContent = phase.name;
     const prediction = top.find(value => value.id === phase.id);
-    score.textContent = prediction ? percent(prediction.prob) : '—';
+    box.querySelector('.stage-score').textContent = prediction ? percent(prediction.prob) : '—';
     box.dataset.predicted = String(Boolean(prediction));
-    const confidenceFill = document.createElement('span');
-    confidenceFill.className = 'stage-box-confidence';
-    confidenceFill.setAttribute('aria-hidden', 'true');
-    confidenceFill.style.width = prediction ? `${Math.max(0, Math.min(100, prediction.prob * 100))}%` : '0%';
-    box.append(label, score, confidenceFill);
-    if (phase.id === active) {
-      item.setAttribute('aria-current', 'step');
-      const timing = document.createElement('span');
-      timing.className = 'stage-elapsed';
+    box.querySelector('.stage-box-confidence').style.width = prediction
+      ? `${Math.max(0, Math.min(100, prediction.prob * 100))}%` : '0%';
+    const timing = box.querySelector('.stage-elapsed');
+    timing.hidden = !current;
+    if (current) {
       timing.textContent = elapsed === null ? 'Waiting for timing…' : hasDuration ?
         `${Math.floor(elapsed)} / ${duration} s` : `${Math.floor(elapsed)} s elapsed`;
-      box.appendChild(timing);
     }
-    item.append(index, box);
-    rail.appendChild(item);
   }
   document.getElementById('stage-context').textContent = active === null ?
     'Elapsed / statistical duration (seconds).' : 'Elapsed / statistical duration (seconds). Timer resets on stage changes.';
+}
+
+// The dashboard separates probability (water level) from elapsed time (connector).
+function renderPhaseTimeline(rail, phases, top, elapsed, percent, frames) {
+  const active = top[0]?.id;
+  const context = document.getElementById('stage-context');
+  context.hidden = active == null;
+  while (rail.children.length > phases.length) rail.lastElementChild.remove();
+  for (const [position, phase] of phases.entries()) {
+    let item = rail.children[position];
+    if (!item) {
+      item = document.createElement('li');
+      item.tabIndex = 0;
+      item.innerHTML = `
+        <span class="stage-index">
+          <span class="stage-number"></span>
+          <span class="phase-probability" aria-hidden="true"><span></span></span>
+        </span>
+        <span class="stage-name"></span>
+        <span class="stage-score"></span>
+        <span class="phase-link" aria-hidden="true"></span>`;
+      rail.appendChild(item);
+    }
+    const current = phase.id === active;
+    if (current) item.setAttribute('aria-current', 'step');
+    else item.removeAttribute('aria-current');
+    const probability = active == null ? null : phase.prob ?? top.find(p => p.id === phase.id)?.prob;
+    const level = Number.isFinite(probability) ? Math.max(0, Math.min(1, probability)) : null;
+    const score = level === null ? '—' : percent(level);
+    const tide = item.querySelector('.phase-probability');
+    tide.firstElementChild.style.height = `${(level ?? 0) * 100}%`;
+    tide.toggleAttribute('data-wave', level > 0 && level < 1);
+    item.querySelector('.stage-number').textContent = phase.id;
+    item.querySelector('.stage-name').textContent = phase.name;
+    item.querySelector('.stage-score').textContent = score;
+    item.setAttribute('aria-label', `Phase ${phase.id}, ${phase.name}, ${score}`);
+
+    const duration = phase.duration_s;
+    const timed = current && elapsed !== null && duration > 0;
+    const progress = phase.id < active ? 1 : timed ? Math.min(1, elapsed / duration) : 0;
+    item.style.setProperty('--progress', `${progress * 100}%`);
+    if (current) {
+      const metrics = [score];
+      if (Number.isInteger(frames)) metrics.push(`${frames.toLocaleString('en-US')} fr`);
+      if (timed) metrics.push(`${Math.floor(elapsed)}/${Math.round(duration)} s`);
+      context.querySelector('.phase-current').textContent = phase.name;
+      context.querySelector('.phase-metrics').textContent = metrics.join(' · ');
+    }
+  }
 }

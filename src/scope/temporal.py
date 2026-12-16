@@ -238,6 +238,6 @@ class OnlinePhaseRecognizer:
         self.history = sequence[:, -keep:].detach() if keep else None
         self.samples += 1
         probabilities = logits.softmax(dim=1)[0].cpu().numpy()
-        order = np.argsort(probabilities)[::-1][:3]
+        order = np.argsort(probabilities)[::-1]
         return [{"id": int(i) + 1, "name": PHASE_NAMES[i],
                  "prob": float(probabilities[i])} for i in order]

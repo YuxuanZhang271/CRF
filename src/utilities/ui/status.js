@@ -58,3 +58,64 @@ function speechStatus(state) {
     state.error ? 'error' : label === 'Loading' ? 'warning' : 'ok',
     title: `${label} · Task triggering ${state.enabled ? 'enabled' : 'disabled'}`};
 }
+
+function renderChip(id, {label, tone = '', title = label}) {
+  const node = document.getElementById(id);
+  const value = node.querySelector('dd');
+  if (value.textContent !== label) value.textContent = label;
+  if (node.dataset.tone !== tone) node.dataset.tone = tone;
+  if (node.title !== title) node.title = title;
+}
+
+function renderFlexStatus(state, options) {
+  if (state) {
+    for (const [id, chip] of Object.entries(systemStatus(state, options))) renderChip(id, chip);
+  } else {
+    for (const id of ['arm-status', 'flex-connection', 'motion-status']) {
+      renderChip(id, {label: 'Unavailable', tone: 'warning', title: 'Live system state unavailable.'});
+    }
+  }
+}
+
+function scopeStatus(camera) {
+  if (!camera) return {label: 'Unavailable', tone: 'warning'};
+  const label = camera.scope_enabled === false ? 'Disabled' : camera.error || camera.detection_error ? 'Error' :
+    ({ready: 'Ready', loading: 'Loading', error: 'Error'})[camera.vision_status] || 'Unavailable';
+  return {label, tone: label === 'Error' ? 'error' : label === 'Ready' ? 'ok' : ''};
+}
+
+// Socket reports observer connections only. Data freshness and MQTT have their own indicators.
+function socketStatus(snapshot) {
+  const channels = snapshot?.channels;
+  if (!channels) return {label: 'Unavailable', tone: 'warning', online: 0, title: 'Stream status unavailable'};
+  const states = Object.values(channels);
+  const total = states.length;
+  if (!total) return {label: 'Disabled', online: 0, title: 'Scrub-Nurse streaming is disabled'};
+  const online = states.filter(value => value === 'Connected').length;
+  const details = Object.entries(channels).map(([name, state]) =>
+    name + ' · ' + (snapshot.errors?.[name] || state));
+  const title = [`${online}/${total} WebSocket channels connected`, ...details].join('\n');
+  const chip = (label, tone) => ({label, tone, title, online});
+  if (online === total) return chip('Connected', 'ok');
+  if (online) return chip(`Partial ${online}/${total}`, 'warning');
+  if (states.includes('Token required')) return chip('Token required', 'error');
+  if (states.includes('Disconnected')) return chip('Retrying', 'error');
+  if (!snapshot.endpoint && states.includes('Discovering')) return chip('Discovering', 'warning');
+  return chip('Connecting', 'active');
+}
+
+function renderScrubStatus(state, samples) {
+  const online = state?.connection === 'Online';
+  const warning = state?.connection === 'Error' || state?.connection === 'Offline';
+  const detail = state?.reason || (online ? `Gateway heartbeat ${state.heartbeat_age_s}s ago` : 'Waiting for Scrub Nurse');
+  renderChip('comm-status', {label: state?.connection || 'Unavailable', title: detail,
+    tone: online ? 'ok' : warning ? 'error' : 'warning'});
+  const arm = samples?.['robot.state'];
+  const feedback = arm?.data?.source?.kind === 'simulator' ? 'Simulation' : arm?.stale ? 'STALE' : arm?.body.status;
+  const notReady = online && state.task?.code === 'NOT_READY';
+  renderChip('scrub-arm', {label: notReady ? 'Not ready' : feedback || 'Unknown',
+    tone: notReady || (feedback && feedback !== 'OK') ? 'warning' : ''});
+  const motion = online && state.task_busy ? state.task?.state : null;
+  renderChip('scrub-motion', {label: motion || '—', tone: motion === 'UNKNOWN' ? 'warning' : motion ? 'active' : ''});
+  return {detail, feedback};
+}
