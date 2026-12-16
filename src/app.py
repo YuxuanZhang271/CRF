@@ -24,7 +24,9 @@ from flex_endo_robo.flex_endo.flex_ipc import MIN_SPEED_DEG_S, SPEED_PRESETS_DEG
 from flex_endo_robo.ur5_rtde_server import TCP_HOST, open_relay, serve_relay
 from scope.camera import CameraFeed
 from utilities.mqtt_broker.client import ScrubNurse
-from utilities.mqtt_broker.session import TOOLS
+from utilities.mqtt_broker.session import TOOLS, RemoteTasks
+from utilities.scrub_stream.receiver import Receiver
+from utilities.scrub_stream.listener import EndpointListener
 from utilities.runtime.events import record_event
 from utilities.runtime.status import COMMAND_NAMES, Recorder, Status, app_state
 from utilities.runtime.keyboard_listener import KeyboardListener
@@ -41,6 +43,10 @@ from utilities.config import load_flex_endo_settings
 log = logging.getLogger("WindowsApp")
 STATIC_DIR = Path(__file__).resolve().parent / "utilities" / "ui"
 STATIC_ROUTES = {
+    "/static/scrub_stream.js": ("scrub_stream.js", "text/javascript; charset=utf-8"),
+    "/static/platform.css": ("platform.css", "text/css; charset=utf-8"),
+    "/static/fonts/lexend-latin.woff2": ("fonts/lexend-latin.woff2", "font/woff2"),
+    "/static/fonts/libre-baskerville-latin.woff2": ("fonts/libre-baskerville-latin.woff2", "font/woff2"),
     "/static/distortion.js": ("distortion.js", "text/javascript; charset=utf-8"),
     "/": ("index.html", "text/html; charset=utf-8"),
     "/live": ("live.html", "text/html; charset=utf-8"),
@@ -105,6 +111,12 @@ class _Handler(BaseHTTPRequestHandler):
         if asset is not None:
             filename, content_type = asset
             self._send(200, content_type, (STATIC_DIR / filename).read_bytes())
+        elif url.path == '/api/scrub-nurse/streams':
+            self._json(self.server.streams.snapshot())
+        elif url.path in ('/api/scrub-nurse/rgb', '/api/scrub-nurse/depth'):
+            stamp = parse_qs(url.query).get('stamp', [None])[0]
+            image = self.server.streams.image(url.path.rsplit('/', 1)[1], stamp)
+            self._send(200 if image else 404, 'image/jpeg', image or b'')
         elif url.path == '/api/state':
             try:
                 state = app_state(self.server)
@@ -573,9 +585,13 @@ def _run_app():
             srv = resources.enter_context(ThreadingHTTPServer((args.host_web, args.port_web), _Handler))
             srv.diagnostics = DiagnosticLog().start()
             resources.callback(srv.diagnostics.close)
-            srv.scrub = ScrubNurse(args.mqtt_broker_host, args.mqtt_broker_port,
-                                   args.mqtt_heartbeat_interval_s).start()
-            resources.callback(srv.scrub.close)
+            if args.mqtt_manage_broker:
+                srv.scrub = ScrubNurse(args.mqtt_broker_host, args.mqtt_broker_port,
+                                       args.mqtt_heartbeat_interval_s).start()
+                resources.callback(srv.scrub.close)
+            else:
+                srv.scrub = RemoteTasks(args.mqtt_heartbeat_interval_s)
+                srv.scrub.link('Offline', 'External broker mode is read-only.')
             srv.performance = PerformanceMonitor().start()
             resources.callback(srv.performance.close)
             srv.stopping = False
@@ -617,6 +633,14 @@ def _run_app():
             resources.callback(srv.keyboard.close)
             srv.camera.recorder = srv.recorder
             resources.callback(srv.recorder.close)
+            srv.streams = Receiver(args.stream_host, args.stream_port, srv.recorder).start()
+            resources.callback(srv.streams.close)
+            if srv.streams.auto:
+                if args.mqtt_manage_broker:
+                    srv.scrub.streams = srv.streams
+                else:
+                    listener = EndpointListener(srv.streams, args.mqtt_broker_host, args.mqtt_broker_port).start()
+                    resources.callback(listener.close)
             if srv.relay is not None:
                 relay_shutdown = threading.Event()
                 relay_thread = threading.Thread(

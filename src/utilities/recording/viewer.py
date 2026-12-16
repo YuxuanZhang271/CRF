@@ -207,6 +207,15 @@ def event_label(kind, data):
         if data.get('type') == 'command.dispatch':
             return f"LLM → TASK {data.get('task_id')} · {data.get('result', {}).get('error') or 'accepted'}"
         return f"LLM {data.get('type', '')} · {data.get('text') or data.get('message') or data.get('status', '')}"
+    if kind == 'mqtt':
+        packet = data.get('packet')
+        if not isinstance(packet, dict):
+            return 'MQTT'
+        body = packet.get('body')
+        body = body if isinstance(body, dict) else {}
+        fields = [packet.get('type'), *(body.get(key) for key in
+                  ('action', 'target', 'state', 'code', 'outcome', 'message'))]
+        return 'MQTT · ' + ' · '.join(str(value) for value in fields if value)
     if kind == 'console':
         return f"{data.get('source', '')}: {data.get('message', '')}"
     if kind == 'command_result':

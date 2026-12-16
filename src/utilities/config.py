@@ -84,6 +84,24 @@ def _vector3(value, path):
     return tuple(_number(item, f'{path}[{index}]') for index, item in enumerate(value))
 
 
+def stream_address(value, path):
+    import ipaddress
+    if 'streaming' not in value:
+        # Older complete local profiles predate this section.
+        example = CONFIG_DIR / f"{value['device']}.example.json"
+        value = json.loads(example.read_text(encoding='utf-8'))
+    settings = _object(value, 'streaming', path)
+    if type(settings.get('enabled')) is not bool:
+        raise ValueError(f'{path}.streaming.enabled: expected true or false')
+    host = _string(settings.get('host'), f'{path}.streaming.host')
+    try:
+        address = 'auto' if host == 'auto' else ipaddress.ip_address(host)
+    except ValueError as error:
+        raise ValueError(f'{path}.streaming.host: expected an IP address') from error
+    port = _integer(settings.get('port'), f'{path}.streaming.port', 1, 65535)
+    return (str(address) if settings['enabled'] else None), port
+
+
 def _validate_common(value, path):
     mqtt = _object(value, 'mqtt', path)
     _string(mqtt.get('broker_host'), f'{path}.mqtt.broker_host')
@@ -99,6 +117,9 @@ class FlexEndoSettings:
     """Validated settings consumed by the flex-endo PC app and launcher."""
 
     profile_path: Path
+    manage_broker: bool
+    stream_host: str | None
+    stream_port: int | None
     broker_host: str
     broker_port: int
     heartbeat_interval_s: int
@@ -138,6 +159,9 @@ class FlexEndoSettings:
         """Return the internal app defaults; explicit disable flags can only disable more."""
         return {
             'settings_path': str(self.profile_path),
+            'stream_host': self.stream_host,
+            'stream_port': self.stream_port,
+            'mqtt_manage_broker': self.manage_broker,
             'mqtt_broker_host': self.broker_host,
             'mqtt_broker_port': self.broker_port,
             'mqtt_heartbeat_interval_s': self.heartbeat_interval_s,
@@ -213,8 +237,13 @@ def load_flex_endo_settings(config_dir=None):
     microphone = voice.get('microphone')
     if microphone is not None:
         microphone = _string(microphone, f'{path}.voice.microphone')
+    stream_host, stream_port = stream_address(value, path)
+    manage_broker = value['mqtt'].get('manage_broker', True)
+    if type(manage_broker) is not bool:
+        raise ValueError(f'{path}.mqtt.manage_broker: expected true or false')
     return FlexEndoSettings(
-        profile_path=path,
+        profile_path=path, stream_host=stream_host, stream_port=stream_port,
+        manage_broker=manage_broker,
         broker_host=_string(_object(value, 'mqtt', path)['broker_host'], f'{path}.mqtt.broker_host'),
         broker_port=_integer(value['mqtt']['broker_port'], f'{path}.mqtt.broker_port', 1, 65535),
         heartbeat_interval_s=_integer(value['mqtt']['heartbeat_interval_s'],

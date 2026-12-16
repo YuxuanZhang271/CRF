@@ -4,6 +4,7 @@ import json
 from threading import Event, Thread
 import time
 
+from ..scrub_stream.discovery import TOPIC as ENDPOINT, stream_key
 from .broker import broker
 from .session import HEARTBEAT, RESPONSE, TTL_MS, RemoteTasks, parse_message
 
@@ -13,6 +14,7 @@ class ScrubNurse(RemoteTasks):
         super().__init__(interval)
         self.address = host, port
         self.options = {} if state_dir is None else {'state_dir': state_dir}
+        self.streams = None
         self.stop = Event()
         self.worker = Thread(target=self._run, name='scrub-nurse', daemon=True)
 
@@ -59,17 +61,28 @@ class ScrubNurse(RemoteTasks):
                 raise RuntimeError(f'Broker rejected connection: {reason}')
             options = mqtt.SubscribeOptions(qos=0, retainHandling=2, retainAsPublished=True)
             replies = mqtt.SubscribeOptions(qos=1, retainHandling=2, retainAsPublished=True)
-            rc, _ = client.subscribe([(HEARTBEAT, options), (RESPONSE, replies)])
+            rc, _ = client.subscribe([(HEARTBEAT, options), (RESPONSE, replies), (ENDPOINT, options)])
             if rc != mqtt.MQTT_ERR_SUCCESS:
                 raise RuntimeError('Could not subscribe to the gateway.')
 
         def subscribed(client, userdata, mid, codes, props):
-            if len(codes) != 2 or codes[0] != 0 or codes[1] != 1:
+            if len(codes) < 2 or codes[0] != 0 or codes[1] != 1:
                 raise RuntimeError('Gateway subscriptions denied.')
             self.link('Waiting')
 
         def received(client, userdata, message):
             if message.retain or (message.topic == HEARTBEAT and len(message.payload) > 1024):
+                return
+            if message.topic == ENDPOINT:
+                receiver = self.streams
+                if receiver is not None:
+                    # The first managed start can provision the secret after receiver startup.
+                    if not receiver.key:
+                        try:
+                            receiver.set_discovery_key(stream_key())
+                        except (OSError, ValueError):
+                            return
+                    receiver.discover(message.payload)
                 return
             packet = parse_message(message.payload)
             if not packet:

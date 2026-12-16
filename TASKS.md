@@ -4,7 +4,7 @@
 
 **Index 是新版清单编号。** 当前[任务协调器](src/utilities/runtime/tasks.py)和[语音映射](src/llm/mapping.py)仍使用运行时 ID 0–16。新版 Index 1（reset）对应当前 ID 12，Index 2–12 对应当前 ID 1–11。WebUI 按新版 Index 显示，Scrub Nurse 区的 1、17、18 通过 MQTT 控制远端。17 和 18 尚未接入语音。语音触发（含 Stop）仍需开启 [LISTEN](src/llm/README.md)。
 
-**Task 0 的执行范围**包含本机停止和在线时的远端停止请求。WebUI 的 INTERRUPT、快捷键和已受理的语音 Stop 共用这条路径。远端回执独立显示。原版网关忙时会返回 `BUSY`，原版控制器不支持 `stop`，本机停止成功不能证明远端已停止。详见 [MQTT 行为](src/utilities/mqtt_broker/README.md#stop)。
+**Task 0 的执行范围**包含本机停止和在线时的远端停止请求。WebUI 的 INTERRUPT、快捷键和已受理的语音 Stop 共用这条路径。远端回执独立显示。**远端确认停稳后会请求松爪，手持器械可能掉落。** 本机停止成功不能证明远端已停止。详见 [MQTT 行为](src/utilities/mqtt_broker/README.md#stop)。
 
 | Index | Task | Voice Command | 粵語例句 | 粵英混合例句 | 中文注释 |
 | ---: | --- | --- | --- | --- | --- |

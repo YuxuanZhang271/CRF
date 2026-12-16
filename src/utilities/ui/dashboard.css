@@ -290,3 +290,13 @@ button.interrupt{background:var(--warning-fill);color:var(--on-warning)}button.i
   font:10px/1.4 system-ui,sans-serif;min-height:0}
 .camera-distortion[aria-pressed="true"]{border-color:var(--hi);color:var(--hi)}
 .camera>.camera-mode{top:auto;bottom:10px;right:10px}
+
+.sn-preview{font-size:12px;color:var(--dim)}
+.sn-preview .task-heading{justify-content:space-between}
+#sn-state[data-live="true"]{color:var(--ok)}
+.sn-frames{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:8px 0}
+.sn-frames figure{margin:0;display:grid;align-items:center;grid-template-rows:auto 1fr;gap:4px;min-width:0}
+.sn-frames img,.sn-frames span{width:100%;aspect-ratio:4/3;object-fit:contain;border-radius:6px;background:var(--camera)}
+.sn-frames span:not([hidden]){display:grid;place-items:center;padding:5px;color:#ddd;text-align:center}
+.sn-preview summary{cursor:pointer;color:var(--hi)}
+.sn-preview pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto;color:var(--fg)}

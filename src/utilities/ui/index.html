@@ -285,7 +285,29 @@
       </div>
       <p class="status" id="scrub-result" role="status">Waiting for gateway</p>
       <p class="status" id="scrub-stop" role="alert" hidden></p>
-      <p class="task-help">Give grabs, then delivers. INTERRUPT requests both stops. The original Scrub Nurse controller does not support remote STOP.</p>
+      <p class="task-help">Give grabs, then delivers. INTERRUPT requests both stops. Remote STOP opens the gripper after standstill. A held instrument may drop. Verify the remote result.</p>
+    </section>
+    <section class="card sn-preview" aria-labelledby="sn-title">
+      <div class="task-heading">
+        <h3 id="sn-title">Scrub Nurse</h3>
+        <span id="sn-state" role="status">Connecting…</span>
+      </div>
+      <div class="sn-frames">
+        <figure>
+          <figcaption>RGB</figcaption>
+          <img id="sn-rgb" alt="Scrub Nurse colour camera" hidden>
+          <span id="sn-rgb-status">Waiting for RGB</span>
+        </figure>
+        <figure>
+          <figcaption id="sn-depth-label">Depth</figcaption>
+          <img id="sn-depth" alt="Depth preview from zero to two metres" hidden>
+          <span id="sn-depth-status">Waiting for depth</span>
+        </figure>
+      </div>
+      <details id="sn-details">
+        <summary>Stream details</summary>
+        <pre id="sn-info"></pre>
+      </details>
     </section>
     <section class="card" aria-labelledby="yolo-heading">
       <div class="task-heading">
@@ -305,6 +327,7 @@
 </main>
 
 <script src="/static/stage.js"></script>
+<script src="/static/scrub_stream.js"></script>
 <script src="/static/status.js"></script>
 <script src="/static/performance.js"></script>
 <script src="/static/distortion.js"></script>

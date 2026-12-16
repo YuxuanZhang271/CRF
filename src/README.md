@@ -26,7 +26,7 @@ Start-FlexControl.ps1
 | `flex_endo_robo/` | UR5 kinematics/RTDE, Flex control, native driver | [Flex-Endo robot](flex_endo_robo/README.md) |
 | `llm/` | Local speech recognition, Stop detection, task mapping, ASR/LLM integration | [Voice service](llm/README.md) |
 | `scope/` | Camera capture, YOLO detection, segmentation, stage recognition | [SCOPE vision](scope/README.md) |
-| `scrub_nurse_robo/` | Original ROS 2 source snapshot for the separate Ubuntu host | [Scrub Nurse](scrub_nurse_robo/README.md) |
+| `scrub_nurse_robo/` | ROS 2 workspace for the separate Ubuntu host | [Scrub Nurse](scrub_nurse_robo/README.md) |
 | `utilities/` | Shared runtime, [Windows MQTT](utilities/mqtt_broker/README.md), recording, model preparation and dashboard assets | [Utilities](utilities/README.md) |
 
 `app.py` connects these packages through the shared task coordinator. Hardware control and safety checks remain in the robot packages; UI handlers do not execute robot work independently.
@@ -41,4 +41,4 @@ On Ctrl+C or a server failure, the coordinator blocks new work and cancels the e
 
 Per-PC JSON profiles live in the repository-level `config/` directory. `utilities/config.py` loads and validates the flex-endo profile; `utilities/constants.py` contains shared identifiers and invariant choices. Copy an example to a matching `*.local.json` for machine-specific edits; those files are ignored by Git.
 
-The dashboard receives gateway heartbeats and task responses. The WebUI routes Reset, Grab and Give through the shared coordinator. Task 0 also queues a priority stop request for an online gateway. The original controller does not implement this action. Local confirmation is independent of the remote result. Full remote telemetry, voice dispatch for tasks 1, 17 and 18, and [central recording](../PLAN.md#33-集中录制回放与时延) remain future work.
+The dashboard receives gateway heartbeats and task responses. The WebUI routes Reset, Grab and Give through the shared coordinator. Task 0 also queues a priority stop request for an online gateway. The remote controller requests gripper release after standstill. Check the remote result independently of local confirmation. The [WebSocket receiver](utilities/scrub_stream/README.md) supplies read-only telemetry and RGB-D frames for preview and recording.

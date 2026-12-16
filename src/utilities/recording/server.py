@@ -2,7 +2,7 @@
 """Read-only browser replay. python src/utilities/recording/server.py [recordings/session] --port 8081"""
 
 import argparse
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -54,7 +54,7 @@ class RecordingArchive:
             old = self._cache.get(name)
             if old and old['signature'] == signature:
                 return old
-            data = {'path': path, 'signature': signature, 'states': [], 'frames': [],
+            data = {'path': path, 'signature': signature, 'states': [], 'frames': [], 'rgb': [], 'depth': [],
                     'events': [], 'configs': [], 'yolo': [], 'audio': [], 'performance': [], 'invalid': 0,
                     'counts': Counter(), 'duration_s': 0., 'ended': False, 'dropped': {}}
             for file in files:
@@ -79,6 +79,8 @@ class RecordingArchive:
                                     data['performance'].append((stamp, payload['snapshot']['performance']))
                             elif kind == 'performance':
                                 data['performance'].append((stamp, payload))
+                            elif kind == 'scrub_frame' and payload.get('stream') in ('camera.rgb', 'camera.depth'):
+                                data[payload['stream'].split('.')[1]].append((stamp, payload))
                             elif kind == 'camera_frame':
                                 data['frames'].append((stamp, payload))
                             elif kind == 'yolo':
@@ -92,12 +94,12 @@ class RecordingArchive:
                             elif kind == 'session_stop':
                                 data['ended'] = True
                                 data['dropped'] = payload.get('dropped', {})
-                            if kind in ('task', 'llm', 'console', 'command', 'command_result', 'state_error', 'camera_recording_error', 'perception_mode', 'surgical_stage', 'config', 'session_stop'):
+                            if kind in ('task', 'llm', 'mqtt', 'console', 'command', 'command_result', 'state_error', 'camera_recording_error', 'perception_mode', 'surgical_stage', 'config', 'session_stop'):
                                 if payload.get('path') != '/api/key/heartbeat':
                                     data['events'].append((stamp, kind, payload))
                         except (ValueError, TypeError, KeyError):
                             data['invalid'] += 1
-            for key in ('states', 'frames', 'events', 'configs', 'yolo', 'audio', 'performance'):
+            for key in ('states', 'frames', 'rgb', 'depth', 'events', 'configs', 'yolo', 'audio', 'performance'):
                 data[key].sort(key=lambda item: item[0])
                 data[key + '_times'] = [r[0] for r in data[key]]
             if len(self._cache) >= 2:
@@ -108,7 +110,11 @@ class RecordingArchive:
     @staticmethod
     def _window(data, key, start, end, maximum):
         rows, times = data[key], data[key + '_times']
-        lo, hi = max(0, bisect_right(times, start) - 1), bisect_right(times, end)
+        # Keep every event at the boundary, including simultaneous speech and MQTT.
+        lo = max(0, bisect_right(times, start) - 1)
+        if key == 'events':
+            lo = min(lo, bisect_left(times, start))
+        hi = bisect_right(times, end)
         selected = rows[lo:hi]
         step = max(1, math.ceil(len(selected) / maximum))
         result = selected[::step]
@@ -126,6 +132,8 @@ class RecordingArchive:
         return {'session': name, 'duration_s': data['duration_s'], 'ended': data['ended'],
                 'counts': data['counts'], 'invalid': data['invalid'], 'dropped': data['dropped'],
                 'has_audio': bool(data['audio']),
+                'rgb': self.scrub_window(data, 'rgb', start, start + duration),
+                'depth': self.scrub_window(data, 'depth', start, start + duration),
                 'performance': self._window(data, 'performance', max(0, start - 60), start + duration, 400),
                 'states': self._window(data, 'states', start, start + duration, 1500),
                 'yolo': self._window(data, 'yolo', start, start + duration, 1500),
@@ -133,6 +141,35 @@ class RecordingArchive:
                 'events': [{'time': t, 'kind': kind, 'data': payload, 'label': event_label(kind, payload)}
                            for t, kind, payload in self._window(data, 'events', start, start + duration, 2500)],
                 'frames': [{'time': frames[i][0], 'index': i} for i in range(lo, hi)]}
+
+    def scrub_image(self, name, channel, index):
+        from utilities.scrub_stream.wire import MAX_FRAME, preview
+        data = self.load(name)
+        if (channel not in ('rgb', 'depth') or type(index) is not int
+                or not 0 <= index < len(data[channel])):
+            raise ValueError('Unknown Scrub Nurse frame')
+        meta = data[channel][index][1]
+        ref = meta['media']
+        segment, offset, size = ref['segment'], ref['offset'], ref['size']
+        if (not all(type(v) is int and v >= 0 for v in (segment, offset, size))
+                or not 0 < size <= MAX_FRAME or offset >= 2**63):
+            raise ValueError('Invalid media reference')
+        path = (data['path'] / f'{segment:05d}' / 'scrub.bin').resolve()
+        if not path.is_relative_to(data['path']):
+            raise ValueError('Invalid recording path')
+        with path.open('rb') as file:
+            file.seek(offset)
+            payload = file.read(size)
+        if len(payload) != size:
+            raise ValueError('Incomplete frame')
+        return preview(channel, meta, payload)
+
+    @staticmethod
+    def scrub_window(data, key, start, end):
+        lo = max(0, bisect_right(data[key + '_times'], start) - 1)
+        hi = bisect_right(data[key + '_times'], end)
+        return [(t, dict(index=i, time=t, pair=meta['pairId'], simulated=meta.get('simulated', False)))
+                for i, (t, meta) in enumerate(data[key][lo:hi], lo)]
 
     def image(self, name, index, raw=False):
         data = self.load(name)
@@ -205,7 +242,7 @@ def serve_recording(handler, url, archive):
         filename, mime = assets[url.path]
         handler._send(200, mime + '; charset=utf-8', (STATIC / filename).read_bytes())
         return True
-    if url.path not in ('/api/viewer/sessions', '/api/viewer/window', '/api/viewer/frame', '/api/viewer/audio'):
+    if url.path not in ('/api/viewer/sessions', '/api/viewer/window', '/api/viewer/frame', '/api/viewer/audio', '/api/viewer/scrub'):
         return False
     try:
         args = parse_qs(url.query)
@@ -214,6 +251,10 @@ def serve_recording(handler, url, archive):
         elif url.path == '/api/viewer/window':
             result = archive.window(args.get('session', [''])[0], float(args.get('start', ['0'])[0]),
                                     float(args.get('duration', ['60'])[0]))
+        elif url.path == '/api/viewer/scrub':
+            image = archive.scrub_image(args['session'][0], args['channel'][0], int(args['index'][0]))
+            handler._send(200, 'image/jpeg', image)
+            return True
         elif url.path == '/api/viewer/audio':
             clip = archive.audio(args.get('session', [''])[0], float(args.get('start', ['0'])[0]),
                                  float(args.get('duration', ['30'])[0]),
@@ -250,8 +291,10 @@ class ViewerHandler(BaseHTTPRequestHandler):
         if url.path == '/':
             url = urlsplit('/viewer')
         if url.path == '/imgs/ABML_logo.png':
-            self._send(200, 'image/png', (STATIC.parent.parent / 'imgs' / 'ABML_logo.png').read_bytes())
-        elif url.path in ('/static/dashboard.css', '/static/theme.js'):
+            self._send(200, 'image/png', (SRC_DIR.parent / 'imgs' / 'ABML_logo.png').read_bytes())
+        elif url.path in ('/static/fonts/lexend-latin.woff2', '/static/fonts/libre-baskerville-latin.woff2'):
+            self._send(200, 'font/woff2', (STATIC / 'fonts' / Path(url.path).name).read_bytes())
+        elif url.path in ('/static/platform.css', '/static/dashboard.css', '/static/theme.js'):
             filename = Path(url.path).name
             self._send(200, 'text/css' if filename.endswith('.css') else 'text/javascript', (STATIC / filename).read_bytes())
         elif not serve_recording(self, url, self.server.archive):

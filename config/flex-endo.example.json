@@ -6,7 +6,13 @@
     "llm": true,
     "scope": true
   },
+  "streaming": {
+    "enabled": true,
+    "host": "auto",
+    "port": 8765
+  },
   "mqtt": {
+    "manage_broker": true,
     "broker_host": "192.168.31.216",
     "broker_port": 1883,
     "heartbeat_interval_s": 30

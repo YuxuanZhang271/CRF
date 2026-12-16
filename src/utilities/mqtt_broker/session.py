@@ -20,6 +20,7 @@ TERMINAL = {'SUCCEEDED', 'FAILED', 'REJECTED', 'CANCELED'}
 OUTCOMES = {'RELEASED', 'ARRIVED_HOLDING', 'ARRIVED_NO_RELEASE'}
 TTL_MS = 5000
 FIRST_REPLY_S = 6
+RELEASE_REPLY_S = 12  # Gateway allows 11 seconds after RELEASING.
 EXECUTION_S = 120
 
 
@@ -180,8 +181,16 @@ class RemoteTasks:
         self.stop_event_seq = seq
         if state in ('ACCEPTED', 'RUNNING'):
             self.stop_status.update(state=state, message=message)
+            if state == 'RUNNING' and code == 'RELEASING':
+                self.stop_deadline = self.clock() + RELEASE_REPLY_S
         elif state == 'SUCCEEDED' and code == 'OK':
-            self._end_stop('SUCCEEDED', message)
+            result = body['result']
+            stamp = result.get('releaseStampNs')
+            if (result.get('stopped') is True and result.get('gripperReleased') is True
+                    and result.get('releaseAck') == 'RELEASE_DONE' and type(stamp) is int and stamp > 0):
+                self._end_stop('SUCCEEDED', message)
+            else:
+                self._end_stop('UNKNOWN', 'Missing standstill or release confirmation')
         else:
             self._end_stop('UNKNOWN' if state == 'SUCCEEDED' else state, code)
 
@@ -216,6 +225,8 @@ class RemoteTasks:
                 self.sent = now
                 self.deadline = now + FIRST_REPLY_S
                 kind, topic, body = 'Command', COMMAND, {'action': action, 'target': target}
+                if action == 'deliver':
+                    body['params'] = {'expectedTarget': self.task['target']}
             elif self.pending and self.task['state'] == 'UNKNOWN' and now >= self.query_at:
                 kind, topic, body = 'Query', QUERY, {}
                 self.query_at = now + 10

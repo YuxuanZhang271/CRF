@@ -101,7 +101,7 @@ class RemoteTaskTests(unittest.TestCase):
             self.pump()
             b = self.sent[-1]
             self.assertNotEqual(a['data']['requestId'], b['data']['requestId'])
-            self.assertEqual(b['body'], dict(action='deliver', target=None))
+            self.assertEqual(b['body'], dict(action='deliver', target=None, params={'expectedTarget': 'forceps'}))
             self.remote.receive(RESPONSE, grasp(a))
             self.remote.receive(RESPONSE, reply(b, outcome=outcome))
             self.pump()
@@ -149,7 +149,8 @@ class RemoteTaskTests(unittest.TestCase):
         self.assertNotEqual(stop['data']['requestId'], action['data']['requestId'])
         self.remote.receive(RESPONSE, reply(stop, 'ACCEPTED', 1))
         self.assertEqual(self.remote.snapshot()['stop']['state'], 'ACCEPTED')
-        self.remote.receive(RESPONSE, reply(stop))
+        self.remote.receive(RESPONSE, reply(stop, stopped=True, gripperReleased=True,
+                                            releaseAck='RELEASE_DONE', releaseStampNs=42))
         self.assertEqual(self.remote.snapshot()['stop']['state'], 'SUCCEEDED')
         self.assertTrue(self.remote.snapshot()['busy'])
         self.now = 7
@@ -160,6 +161,19 @@ class RemoteTaskTests(unittest.TestCase):
         self.pump()
         self.assertEqual(len(self.sent), 3)
         self.assertEqual(self.remote.snapshot()['task']['state'], 'CANCELED')
+
+    def test_stop_waits_for_release_and_requires_confirmation(self):
+        self.pulse()
+        self.remote.request_stop()
+        self.pump()
+        stop = self.sent[-1]
+        progress = reply(stop, 'RUNNING', 1)
+        progress['body']['code'] = 'RELEASING'
+        self.remote.receive(RESPONSE, progress)
+        self.now = 7
+        self.assertEqual(self.remote.snapshot()['stop']['state'], 'RUNNING')
+        self.remote.receive(RESPONSE, reply(stop, stopped=True))
+        self.assertEqual(self.remote.snapshot()['stop']['state'], 'UNKNOWN')
 
     def test_stop_rejection_cannot_resume_give(self):
         self.pulse()

@@ -21,6 +21,9 @@ class DeviceProfileTests(unittest.TestCase):
         self.assertEqual((settings.camera_width, settings.camera_height, settings.camera_fps),
                          (1504, 1504, 30))
         self.assertEqual(settings.app_defaults()['port_web'], 8080)
+        self.assertTrue(settings.app_defaults()['mqtt_manage_broker'])
+        self.assertEqual(settings.app_defaults()['stream_host'], 'auto')
+        self.assertEqual(settings.app_defaults()['stream_port'], 8765)
         self.assertFalse(settings.app_defaults()['no_flex_endo'])
         self.assertFalse(settings.app_defaults()['no_llm'])
         self.assertFalse(settings.app_defaults()['no_scope'])
@@ -31,11 +34,15 @@ class DeviceProfileTests(unittest.TestCase):
             shutil.copyfile(ROOT / 'config/flex-endo.example.json',
                             config_dir / 'flex-endo.example.json')
             local = json.loads((config_dir / 'flex-endo.example.json').read_text())
+            local.pop('streaming')
+            local['mqtt'].pop('manage_broker')
             local['web']['port'] = 8091
             (config_dir / 'flex-endo.local.json').write_text(json.dumps(local))
 
             settings = load_flex_endo_settings(config_dir)
 
+            self.assertTrue(settings.manage_broker)
+            self.assertEqual(settings.stream_host, 'auto')
             self.assertEqual(settings.web_port, 8091)
             self.assertEqual(settings.profile_path, config_dir / 'flex-endo.local.json')
 

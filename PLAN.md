@@ -74,7 +74,7 @@ Windows 端自动托管本机 Broker，只与 `scrub-nurse` 网关通信。[任�
 
 | WebUI 按钮 | 执行路径 | MQTT `body.action` | `body.target` |
 |---|---|---|---|
-| 0 Stop · INTERRUPT | 本机停止并独立请求远端停止 | `stop`（原版控制器不支持） | `null` |
+| 0 Stop · INTERRUPT | 本机停止并独立请求远端停止 | `stop`（确认停稳后请求松爪） | `null` |
 | 1 Reset · FlexEndo（默认） | 本机 ID 12 | 不发送 | — |
 | 1 Reset · ScrubNurse | 仅远端复位 | `move_to_startup_pose` | `null` |
 | 17 Grab | 选择器械后单独抓取 | `grasp` | 器械标识 |
@@ -84,16 +84,16 @@ Windows 端自动托管本机 Broker，只与 `scrub-nurse` 网关通信。[任�
 - [x] 远端按钮通过独立的请求结构（`POST /api/scrub-nurse/task`，接收 `index`、`target` 和防止重复提交的 `revision`）进入[共享协调器](src/utilities/runtime/tasks.py)，再交给远端适配层。校验设备、白名单、器械、握手、关闭状态和在途请求。保留原有停止、Freedrive、任务切换与控制锁约束。协调器只在锁内检查和登记，网络派发与等待回包均在锁外进行。禁止前端传任意 Topic 或动作，任务 1、17、18 不允许由 LLM、快捷键或回放派发到远端。
 - [x] 17、18 共用独立器械选择器，不借用 SCOPE 跟踪类别。源控制器支持 `clip`、`curved_grasper`、`forceps`、`gauze`、`laparoscopic_scissors`、`mayo_scissors`、`needle_holder`、`straight_grasper`。未选择时禁用这两个按钮。
 - [x] 握手前、离线、请求在途或结果未核实时禁用远端按钮，后端重复校验，防止双击和多窗口重复提交。远端任务状态独立于本机 `TaskState`。`-NoLLM` 和 `-NoSCOPE` 不影响 WebUI 远端任务。`-NoFlexEndo` 只禁用本机机器人，界面明确标注远端执行目标，离线回归始终使用模拟对端。
-- [x] 已受理的 Task 0（含快捷键和语音 Stop）以及 Dashboard 会话 STOP 撤销尚未发出的任务和递送。握手在线时优先发送独立 `stop` 请求，无需等待原任务结束。保留原任务 ID、序号和状态，防止迟到回包触发递送。离线不补发。只有匹配 STOP 的 `SUCCEEDED` 和 `OK` 才显示远端确认。
-- [ ] **远端实际停机仍不受支持。** 原版网关忙时会拒绝新命令，控制器也会拒绝 `stop`。界面独立显示 `BUSY`、`UNSUPPORTED_ACTION`、离线及超时。本机确认不表示远端已停止。
+- [x] 已受理的 Task 0（含快捷键和语音 Stop）以及 Dashboard 会话 STOP 撤销尚未发出的任务和递送。握手在线时优先发送独立 `stop` 请求，无需等待原任务结束。保留原任务 ID、序号和状态，防止迟到回包触发递送。离线不补发。匹配的 STOP 回包需要同时包含 `SUCCEEDED`、`OK`、停稳和松爪确认以及有效的松爪时间戳。
+- [x] **远端确认停稳后会请求松爪，手持器械可能掉落。** 旧版控制器可能拒绝 `stop`。界面独立显示 `BUSY`、`UNSUPPORTED_ACTION`、离线及超时。本机确认不表示远端已停止。
 
 ### 4.2 Task 18 的两步流程
 
-`sn_control_node_mag.py` 的其他入口虽有 `grasp_and_deliver`，但 MQTT 对应的 `arm_task_callback` 只接受 `move_to_startup_pose`、`grasp` 和 `deliver`。因此 **一次 Give 点击由后端串联两条命令**，不发送 `give` 或 `grasp_and_deliver`。
+`sn_control_node_mag.py` 的其他入口虽有 `grasp_and_deliver`，但 MQTT 对应的 `arm_task_callback` 分别处理 `move_to_startup_pose`、`grasp`、`deliver` 和 `stop`。因此 **一次 Give 点击由后端串联两条命令**，不发送 `give` 或 `grasp_and_deliver`。
 
 1. 创建一个本地操作 ID，锁定所选器械，显示「抓取中 1/2」。发出 `grasp` 请求 A，给整次操作保留远端任务占用权。
 2. 只在 A 的匹配回包为 `SUCCEEDED`、`result.target` 一致且收到当前实现的 `gripConfirmation=ACTUATOR_ACK` 后继续。该值代表执行器回执，不代表传感器确认持械。`ACCEPTED`、PUBACK 或 Task 17 的成功回包均不能触发递送。
-3. 原子检查操作仍有效、连接代次未变、未中断且未发过第二步。显示「递送中 2/2」，以新 UUID、新序号和新时间戳发出 `deliver` 请求 B。两步都成功才结束 Give。分别呈现 `RELEASED`、`ARRIVED_HOLDING` 和测试模式的 `ARRIVED_NO_RELEASE`，只有第一种显示已释放。
+3. 原子检查操作仍有效、连接代次未变、未中断且未发过第二步。显示「递送中 2/2」，以新 UUID、新序号和新时间戳发出带 `params.expectedTarget` 的 `deliver` 请求 B。两步都成功才结束 Give。分别呈现 `RELEASED`、`ARRIVED_HOLDING` 和测试模式的 `ARRIVED_NO_RELEASE`，只有第一种显示已释放。
 4. 任一步失败、拒绝、取消、超时、断线或结果未知时，中止自动衔接。重连查询和迟到回包只更新已发步骤的结果，不恢复自动递送。抓取成功后递送失败要保留两步结果，提示可能仍持械，不自动重新抓取。已有持械记录时远端可能拒绝新抓取，不跳过第一步。
 
 ### 4.3 现有网关的报文约定
