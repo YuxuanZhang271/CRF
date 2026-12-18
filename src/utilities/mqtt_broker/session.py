@@ -21,6 +21,8 @@ OUTCOMES = {'RELEASED', 'ARRIVED_HOLDING', 'ARRIVED_NO_RELEASE'}
 TTL_MS = 5000
 FIRST_REPLY_S = 6
 RELEASE_REPLY_S = 12  # Gateway allows 11 seconds after RELEASING.
+STOP_QUERY_INTERVAL_S = 5
+STOP_QUERY_LIMIT = 3
 EXECUTION_S = 120
 
 
@@ -64,6 +66,9 @@ class RemoteTasks:
         self.pending = None
         self.samples = deque(maxlen=120)
         self.stop_status = None
+        self.stop_id = None
+        self.stop_queries_left = 0
+        # This event bounds shutdown waiting. Only a verified reply confirms STOP.
         self.stop_done = Event()
         self.stop_done.set()
 
@@ -77,7 +82,7 @@ class RemoteTasks:
         if not self.stop_done.is_set():
             self._end_stop('UNKNOWN', 'Connection lost')
         self.revision = uuid4().hex
-        if self.pending:
+        if self.pending and not self._missing_task():
             self._unknown(reason)
         elif self.task and self.task['state'] == 'QUEUED':
             self.task.update(state='CANCELED', message=reason, continue_give=False)
@@ -117,8 +122,14 @@ class RemoteTasks:
             now = self.clock()
             return [{'age_s': round(now - at, 3), 'ms': ms} for at, ms in self.samples if now - at < 60]
 
+    def _missing_task(self):
+        return self.pending and self.task['state'] == 'UNKNOWN' and self.task['code'] == 'NOT_FOUND'
+
+    def _stop_held(self):
+        return self.stop_status and self.stop_status['state'] not in ('SUCCEEDED', 'OFFLINE')
+
     def _busy(self):
-        return bool(self.pending or self._queued() or not self.stop_done.is_set())
+        return bool(self.pending or self._queued() or self._stop_held())
 
     def reserve(self, index, target, revision):
         if type(index) is not int or index not in (1, 17, 18):
@@ -152,10 +163,13 @@ class RemoteTasks:
             self._expire()
             self.interrupt()
             if self.connection != 'Online':
-                self.stop_status = dict(state='OFFLINE', message='No gateway handshake')
+                if not self._stop_held():
+                    self.stop_status = dict(state='OFFLINE', message='No gateway handshake')
                 return
             if not self.stop_done.is_set() and self.stop_status['state'] == 'QUEUED':
                 return
+            self.stop_id = None
+            self.stop_queries_left = 0
             self.stop_status = dict(state='QUEUED', message='')
             self.stop_deadline = self.clock() + TTL_MS / 1000
             self.stop_done.clear()
@@ -163,6 +177,19 @@ class RemoteTasks:
     def _end_stop(self, state, message):
         self.stop_status.update(state=state, message=message)
         self.stop_done.set()
+        if state in TERMINAL:
+            self.stop_id = None
+        if state != 'UNKNOWN':
+            self.stop_queries_left = 0
+        if state == 'SUCCEEDED':
+            self.revision = uuid4().hex
+            self._retire_missing_task()
+
+    def _retire_missing_task(self):
+        # No task can be reserved between STOP and confirmation. Keep the
+        # interrupted task's outcome UNKNOWN, and never resume its Give chain.
+        if self._missing_task() and self.stop_status and self.stop_status['state'] == 'SUCCEEDED':
+            self.pending = None
 
     def _receive_stop(self, packet):
         body = packet['body']
@@ -170,7 +197,8 @@ class RemoteTasks:
         if not isinstance(code, str) or not isinstance(message, str):
             return
         if packet.get('type') == 'Error':
-            self._end_stop('ERROR', code)
+            if code != 'PENDING':
+                self._end_stop('ERROR', code)
             return
         seq, state = body.get('eventSeq'), body.get('state')
         if (packet.get('type') != 'Response' or body.get('action') != 'stop'
@@ -179,18 +207,23 @@ class RemoteTasks:
                 or not isinstance(state, str) or state not in TERMINAL | {'ACCEPTED', 'RUNNING', 'UNKNOWN'}):
             return
         self.stop_event_seq = seq
-        if state in ('ACCEPTED', 'RUNNING'):
-            self.stop_status.update(state=state, message=message)
-            if state == 'RUNNING' and code == 'RELEASING':
-                self.stop_deadline = self.clock() + RELEASE_REPLY_S
-        elif state == 'SUCCEEDED' and code == 'OK':
+        if state == 'SUCCEEDED' and code == 'OK':
             result = body['result']
             stamp = result.get('releaseStampNs')
-            if (result.get('stopped') is True and result.get('gripperReleased') is True
+            # Older v1 replies only have the explicit stopped flag. Reject
+            # contradictory motion feedback whenever the controller supplies it.
+            if (result.get('stopped') is True
+                    and ('motion_state' not in result or result['motion_state'] == 'STOPPED')
+                    and result.get('gripperReleased') is True
                     and result.get('releaseAck') == 'RELEASE_DONE' and type(stamp) is int and stamp > 0):
                 self._end_stop('SUCCEEDED', message)
-            else:
+            elif not self.stop_done.is_set():
                 self._end_stop('UNKNOWN', 'Missing standstill or release confirmation')
+        elif state in ('ACCEPTED', 'RUNNING'):
+            if not self.stop_done.is_set():
+                self.stop_status.update(state=state, message=message)
+            if state == 'RUNNING' and code == 'RELEASING':
+                self.stop_deadline = self.stop_query_at = self.clock() + RELEASE_REPLY_S
         else:
             self._end_stop('UNKNOWN' if state == 'SUCCEEDED' else state, code)
 
@@ -207,10 +240,18 @@ class RemoteTasks:
                 self.stop_sequence = self.sequence
                 self.stop_event_seq = 0
                 self.stop_status.update(state='PENDING', request_id=self.stop_id)
-                self.stop_deadline = now + FIRST_REPLY_S
+                self.stop_deadline = self.stop_query_at = now + FIRST_REPLY_S
+                self.stop_queries_left = STOP_QUERY_LIMIT
                 publish(COMMAND, dict(Device=DEVICE, type='Command', timestamp=time.time_ns() // 1_000_000,
                                       sequenceId=self.stop_sequence, data=dict(requestId=self.stop_id, ttlMs=TTL_MS),
                                       body=dict(action='stop', target=None)))
+                return
+            if self.stop_queries_left and now >= self.stop_query_at:
+                self.stop_queries_left -= 1
+                self.stop_query_at = now + STOP_QUERY_INTERVAL_S
+                publish(QUERY, dict(Device=DEVICE, type='Query', timestamp=time.time_ns() // 1_000_000,
+                                    sequenceId=self.stop_sequence, data=dict(requestId=self.stop_id, ttlMs=TTL_MS),
+                                    body={}))
                 return
             if self._queued():
                 action = ('move_to_startup_pose' if self.task['index'] == 1 else
@@ -227,7 +268,8 @@ class RemoteTasks:
                 kind, topic, body = 'Command', COMMAND, {'action': action, 'target': target}
                 if action == 'deliver':
                     body['params'] = {'expectedTarget': self.task['target']}
-            elif self.pending and self.task['state'] == 'UNKNOWN' and now >= self.query_at:
+            elif (self.pending and self.task['state'] == 'UNKNOWN' and not self._missing_task()
+                  and now >= self.query_at):
                 kind, topic, body = 'Query', QUERY, {}
                 self.query_at = now + 10
             else:
@@ -249,8 +291,7 @@ class RemoteTasks:
             if topic != RESPONSE or self.connection != 'Online':
                 return
             key = packet['data'].get('requestId')
-            if (not self.stop_done.is_set() and self.stop_status['state'] != 'QUEUED'
-                    and key == self.stop_id and packet['sequenceId'] == self.stop_sequence):
+            if self.stop_id and key == self.stop_id and packet['sequenceId'] == self.stop_sequence:
                 self._receive_stop(packet)
                 return
             if not self.pending or key != self.pending or packet['sequenceId'] != self.pending_sequence:
@@ -260,11 +301,14 @@ class RemoteTasks:
             if not isinstance(code, str) or not isinstance(message, str):
                 return
             if packet.get('type') == 'Error':
+                if self._missing_task():
+                    return
                 if self.task['state'] == 'PENDING':
                     self._sample()
                 self.task.update(code=code)
                 self._unknown(message)
                 self.query_at += 10
+                self._retire_missing_task()
                 return
             seq, state, result = body.get('eventSeq'), body.get('state'), body.get('result')
             if (packet.get('type') != 'Response' or body.get('action') != self.task['action']

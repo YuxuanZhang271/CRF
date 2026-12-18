@@ -26,4 +26,8 @@ Task 0 from INTERRUPT, keyboard or an accepted voice Stop cancels unsent work an
 
 **Remote STOP opens the gripper after standstill. A held instrument may drop.** The dashboard requires a matching `SUCCEEDED` and `OK` reply confirming standstill, release, `RELEASE_DONE` and a positive release timestamp. Check the remote result independently. A timeout, disconnect, broker PUBACK, local stop or closing the session cannot confirm remote standstill. Older deployments may reject the request.
 
-See the [protocol examples](../../../PLAN.md#44-报文示例) and [hardware-free tests](../../../tests/test_scrub_nurse.py).
+While the dashboard is running, an unconfirmed STOP blocks new remote tasks. After the reply deadline, the client sends at most three queries, five seconds apart, using the original request ID and sequence number. Reconnecting does not reset this budget. The client never resends the STOP command automatically. A matching late confirmation can still resolve a timeout. An explicit new STOP supersedes the previous request. Replies to the old request cannot confirm the new one.
+
+`NOT_FOUND` ends polling for that request and leaves the outcome unconfirmed. If an interrupted task has no gateway record, the client retires it only after a subsequent STOP has confirmed standstill and release. Its recorded outcome stays `UNKNOWN`. Give never resumes automatically.
+
+See the [protocol examples](../../../PLAN.md#44-报文示例), [loopback tests](../../../tests/test_scrub_nurse.py) and [recovery tests](tests/test_recovery.py). From the repository root, set `PYTHONPATH` to `src` and run `python -m unittest discover -s src/utilities/mqtt_broker/tests` for the simulated gateway cases.
