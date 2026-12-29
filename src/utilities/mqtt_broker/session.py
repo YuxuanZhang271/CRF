@@ -8,7 +8,8 @@ from uuid import uuid4
 
 from ..runtime.events import record_event
 from .presence import valid_heartbeat
-from .protocol import MAX_PACKET_BYTES, TERMINAL_STATES, confirmed_grasp, confirmed_stop, unique_object
+from .protocol import (MAX_PACKET_BYTES, TERMINAL_STATES, confirmed_grasp, confirmed_stop,
+                       previous_session_stop, unique_object)
 
 DEVICE = 'scrub-nurse'
 PREFIX = f'/device/{DEVICE}/v1/'
@@ -131,7 +132,8 @@ class RemoteTasks:
         return self.connection in ('Waiting', 'Online', 'Offline')
 
     def _stop_held(self):
-        return self.stop_status and self.stop_status['state'] not in ('SUCCEEDED', 'OFFLINE')
+        return (self.stop_status and self.stop_status['state'] not in ('SUCCEEDED', 'OFFLINE')
+                and not self.stop_status.get('session_ended'))
 
     def _busy(self):
         return bool(self.pending or self._queued() or self._stop_held())
@@ -198,7 +200,12 @@ class RemoteTasks:
             return
         self._response_gap(self.stop_id, seq - self.stop_event_seq - 1)
         self.stop_event_seq = seq
-        if confirmed_stop(body):
+        if previous_session_stop(body):
+            self.stop_id = None
+            self.revision = uuid4().hex
+            self.stop_status.update(code=code, session_ended=True)
+            self._end_stop('UNKNOWN', 'Gateway restarted. Verify the arm and gripper.')
+        elif confirmed_stop(body):
             self.stop_id = None
             self.revision = uuid4().hex
             self._end_stop('SUCCEEDED', message)

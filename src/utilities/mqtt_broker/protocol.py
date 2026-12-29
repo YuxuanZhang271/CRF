@@ -46,6 +46,12 @@ def confirmed_grasp(body, target, *, reuse_held=False):
                  or (reuse_held and result.get('gripConfirmation') == 'HELD_RECORD')))
 
 
+def previous_session_stop(body):
+    """Called only after matching the outstanding STOP and its event sequence."""
+    return (body.get('action') == 'stop' and body.get('state') == 'UNKNOWN'
+            and body.get('code') == 'STOP_SESSION_ENDED' and body.get('result') == {})
+
+
 def confirmed_stop(body):
     result = body.get('result')
     return (body.get('action') == 'stop' and body.get('state') == 'SUCCEEDED'

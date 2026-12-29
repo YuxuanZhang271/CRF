@@ -53,12 +53,9 @@ class MqttBridge(Node):
         self.response_topic = prefix + '/response'
         self.heartbeat_topic = prefix + '/heartbeat'
         self.heartbeat_sequence = 0
-        self.journal = Journal(journal_path)
-        self.inflight = None
+        self._start_session(journal_path)
         self.incoming = Queue(maxsize=64)
         self.priority = SimpleQueue()
-        self.stops = self.journal.unconfirmed_stops()
-        self.stop_cutoff = -1.
         self.fallback_halt = self.create_publisher(String, '/trajectory_execution_event', 10)
         self.fallback_cancel = [self.create_client(CancelGoal, name + '/_action/cancel_goal')
                                 for name in ('/Move', '/Robmove',
@@ -105,6 +102,14 @@ class MqttBridge(Node):
             link.connect_async(host, port, keepalive=30, **connect_options)
             link.loop_start()
         self.get_logger().info(f'Connecting MQTT {version} at {host}:{port} for {device}')
+
+    def _start_session(self, journal_path):
+        # Only STOPs accepted by this gateway process can block its commands.
+        # MQTT reconnects reuse this session.
+        self.journal = Journal(journal_path)
+        self.inflight = None
+        self.stops = {}
+        self.stop_cutoff = -1.
 
     def on_socket_open(self, client, userdata, sock):
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -287,6 +292,10 @@ class MqttBridge(Node):
         command, previous = record
         state = previous['body']['state'] if previous is not None else None
         stop = command['body']['action'] == 'stop'
+        if stop and event.request_id not in self.stops:
+            # TRANSIENT_LOCAL may replay old controller events after a restart.
+            # An old acknowledgement must never clear a current STOP.
+            return
         releasing = stop and event.state == 'RUNNING' and event.code == 'RELEASING'
         if state in TERMINAL_STATES or (event.state == state and
                 not (releasing and previous['body']['code'] != 'RELEASING')):

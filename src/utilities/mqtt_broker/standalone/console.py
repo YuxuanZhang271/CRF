@@ -19,7 +19,8 @@ from paho.mqtt.properties import Properties
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from utilities.mqtt_broker.protocol import MAX_PACKET_BYTES, confirmed_grasp, confirmed_stop, unique_object
+from utilities.mqtt_broker.protocol import (MAX_PACKET_BYTES, confirmed_grasp, confirmed_stop,
+                                            previous_session_stop, unique_object)
 from utilities.mqtt_broker.session import RELEASE_TIMEOUT, STOP_TIMEOUT, TTL_MS
 from utilities.mqtt_broker.standalone.presence import HEARTBEAT_TOPICS, PEERS, PRESENCE_TOPIC, valid_heartbeat
 from utilities.scrub_stream.discovery import TOPIC as ENDPOINT
@@ -293,7 +294,7 @@ class Console:
                     and type(event) is int and event > self.stop_request['eventSeq']):
                 stop = self.stop_request
                 stop['eventSeq'] = event
-                if stopped:
+                if stopped or previous_session_stop(body):
                     self.stop_request = None
                 elif body.get('state') == 'RUNNING' and body.get('code') == 'RELEASING' and not stop['releasing']:
                     stop['releasing'] = True

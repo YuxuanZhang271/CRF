@@ -39,6 +39,8 @@ ros2 launch sn_bringup full_system.launch.py start_mic:=false hand_backend:=medi
 
 MQTT 网关连接或重连后立即发送一个 QoS 0 心跳，随后每 30 秒发送一次。心跳反映网关在线状态。
 
+STOP 只阻止当前网关进程中的新动作。MQTT 断线重连或单独重启 Windows 客户端时，网关仍会等待本次 STOP 确认。重启 `sn_mqtt` 网关进程后，旧的未确认 STOP 不再阻止新动作。查询或重复发送旧请求会得到 `UNKNOWN / STOP_SESSION_ENDED`，不会再次执行 STOP。无需删除 SQLite 文件。重启无法证明机械臂已停稳或夹爪已松开，恢复操作前请核实设备状态。
+
 控制节点确认接手任务后回 `ACCEPTED`，实际流程结束后回终态。仅递送使用 `deliver` 和 `target=null`。持械递送按本机释放配置返回 `RELEASED` 或 `ARRIVED_HOLDING`。
 
 [递送＋器械](../../../ros2_ws/communication_protocol.md#give) 在 `grasp` 中传 `params.reuseHeld=true`。控制节点已持同械时返回 `HELD_RECORD`，新抓取成功时返回 `ACTUATOR_ACK`。仅在成功且目标匹配时，用新请求发送 `deliver` 并传 `params.expectedTarget`。器械不符或记录丢失时停止衔接。普通抓取不传参数，继续保护已有持械。

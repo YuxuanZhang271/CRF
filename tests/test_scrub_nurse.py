@@ -193,6 +193,17 @@ def offline_console():
 
 
 class ConsoleTests(unittest.TestCase):
+    def test_previous_gateway_stop_is_not_confirmed_or_retried(self):
+        console = offline_console()
+        stop = console.submit(dict(device=DEVICE, action='stop'))['packet']
+        event = reply(stop, 'UNKNOWN')
+        event['body']['code'] = 'STOP_SESSION_ENDED'
+        console.on_message(None, None, NS(topic=RESPONSE, payload=json.dumps(event).encode(),
+                                          qos=1, retain=False))
+        self.assertFalse(console.snapshot(0)['stopPending'])
+        self.assertFalse(console.entries[-1]['stopConfirmed'])
+        console.submit(dict(device=DEVICE, action='move_to_startup_pose'))
+
     def test_stop_deadlines_late_ack_and_supersession(self):
         console = offline_console()
         packets = []
@@ -520,6 +531,28 @@ class RemoteTaskTests(unittest.TestCase):
         self.assertEqual(self.remote.snapshot()['stop']['state'], 'REJECTED')
         self.assertEqual(self.remote.snapshot()['stop']['message'], 'BUSY')
         self.assertEqual(len(self.sent), 2)
+
+    def test_only_matching_previous_session_stop_ends_the_hold(self):
+        self.pulse()
+        self.remote.request_stop()
+        self.pump()
+        stop, = self.sent
+        self.pulse(0)
+        self.assertTrue(self.remote.snapshot()['busy'])
+        event = reply(stop, 'UNKNOWN')
+        event['body']['code'] = 'STOP_SESSION_ENDED'
+        self.remote.receive(RESPONSE, dict(event, sequenceId=999))
+        self.remote.receive(RESPONSE, dict(event, data=dict(requestId=str(uuid4()))))
+        self.remote.receive(RESPONSE, reply(stop, 'UNKNOWN', seq=1))
+        self.assertTrue(self.remote.snapshot()['busy'])
+        self.remote.receive(RESPONSE, event)
+        status = self.remote.snapshot()
+        self.assertFalse(status['busy'])
+        self.assertEqual(status['stop']['state'], 'UNKNOWN')
+        self.now = 20
+        self.pump()
+        self.assertEqual(self.sent, [stop])
+        self.assertEqual(self.submit(1, None)['body']['action'], 'move_to_startup_pose')
 
     def test_stop_without_heartbeat_queries_until_verified_even_after_reconnect(self):
         self.remote.request_stop()

@@ -24,17 +24,15 @@ def message(packet):
               retain=False, payload=json.dumps(packet).encode())
 
 
-def gateway():
+def gateway(path=':memory:'):
     bridge = object.__new__(MqttBridge)
     bridge.device = 'scrub-nurse'
+    bridge._start_session(path)
     bridge.inflight = 'busy'
-    bridge.stops = {}
-    bridge.stop_cutoff = -1.
     bridge.incoming = Queue(1)
     bridge.priority = SimpleQueue()
     bridge.incoming_guard = NS(trigger=lambda: None)
     bridge.command_topic, bridge.query_topic, bridge.response_topic = 'cmd', 'query', 'response'
-    bridge.journal = Journal(':memory:')
     bridge.sent, bridge.events = [], []
     bridge.arm_commands = NS(publish=bridge.sent.append, get_subscription_count=lambda: 1)
     bridge.publish = bridge.events.append
@@ -78,9 +76,49 @@ def test_missing_controller_never_confirms():
     bridge.stops[key] -= 6
     bridge.check_inflight()
     assert bridge.events[-1]['body']['state'] == 'UNKNOWN'
-    assert bridge.journal.unconfirmed_stops() == {key: None}
+    assert bridge.stops == {key: None}
     bridge.handle_message(message(command('deliver')))
     assert bridge.events[-1]['body']['code'] == 'STOPPING'
+
+
+@pytest.mark.parametrize('state', ['PENDING', 'ACCEPTED', 'RUNNING', 'UNKNOWN'])
+def test_stop_is_scoped_to_gateway_process(tmp_path, state):
+    path = tmp_path / 'requests.sqlite3'
+    old = command()
+    key = old['data']['requestId']
+    journal = Journal(path)
+    journal.remember_stop(key, old)
+    if state != 'PENDING':
+        journal.save_event(key, old, None, state, 'STOP_UNCONFIRMED' if state == 'UNKNOWN' else 'OK', '')
+    journal.close()
+
+    bridge = gateway(path)
+    bridge.inflight = None
+    bridge.handle_message(message(dict(old, type='Query', body={}, timestamp=now_ms())))
+    archived = bridge.events[-1]
+    assert archived['body']['state'] == 'UNKNOWN'
+    assert archived['body']['code'] == 'STOP_SESSION_ENDED'
+    assert archived['body']['eventSeq'] == (1 if state == 'PENDING' else 2)
+    bridge.handle_message(message(old))
+    assert not bridge.sent and bridge.events[-1] == archived
+    bridge.handle_message(message(command('move_to_startup_pose')))
+    assert [c.action for c in bridge.sent] == ['move_to_startup_pose']
+
+    bridge.handle_message(message(command()))
+    current = bridge.sent[-1].request_id
+    bridge.stops[current] -= 6
+    bridge.check_inflight()
+    bridge.on_arm_event(stop_ack(key))
+    assert bridge.stops == {current: None}
+    assert not bridge.telemetry.out
+    bridge.on_arm_event(stop_ack(current))
+    assert not bridge.stops
+    bridge.journal.close()
+
+    reopened = Journal(path)
+    assert reopened.get(key)[1] == archived
+    assert reopened.get(current)[1]['body']['state'] == 'SUCCEEDED'
+    reopened.close()
 
 
 def test_bad_stop_target():

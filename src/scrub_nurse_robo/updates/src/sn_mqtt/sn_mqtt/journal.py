@@ -69,17 +69,22 @@ class Journal:
 
     def restore_unfinished_requests(self):
         pending = self.db.execute(
-            "SELECT id, command, reply FROM requests WHERE state IN ('PENDING', 'ACCEPTED', 'RUNNING')"
+            "SELECT id, command, reply, state FROM requests "
+            "WHERE state IN ('PENDING', 'ACCEPTED', 'RUNNING', 'UNKNOWN')"
         ).fetchall()
-        for key, command, event in pending:
-            self.save_event(
-                key, json.loads(command), json.loads(event) if event is not None else None,
-                'UNKNOWN', 'OUTCOME_UNKNOWN', '网关重启，等待本机执行结果',
-            )
-
-    def unconfirmed_stops(self):
-        rows = self.db.execute("SELECT id,command FROM requests WHERE state='UNKNOWN'")
-        return {key: None for key, raw in rows if json.loads(raw)['body']['action'] == 'stop'}
+        for key, raw, event, state in pending:
+            command = json.loads(raw)
+            previous = json.loads(event) if event is not None else None
+            if command['body']['action'] == 'stop':
+                # Include UNKNOWN rows from older gateways. Keep the ID for deduplication
+                # and advance eventSeq only once, even across repeated restarts.
+                if previous and previous['body']['code'] == 'STOP_SESSION_ENDED':
+                    continue
+                self.save_event(key, command, previous, 'UNKNOWN', 'STOP_SESSION_ENDED',
+                                '网关已重启，上次停止结果未确认，请核实机械臂和夹爪状态')
+            elif state != 'UNKNOWN':
+                self.save_event(key, command, previous, 'UNKNOWN', 'OUTCOME_UNKNOWN',
+                                '网关重启，等待本机执行结果')
 
     def close(self):
         self.db.close()

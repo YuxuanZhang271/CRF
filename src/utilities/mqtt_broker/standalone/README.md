@@ -77,4 +77,4 @@ python src/utilities/mqtt_broker/standalone/console.py --http-port 8082
 
 选择「递送＋器械」并指定器械。控制台先发带 `reuseHeld=true` 的抓取请求。收到器械匹配的成功回包和 `ACTUATOR_ACK`、`TOOL_CONFIRMED` 或 `HELD_RECORD` 后才发带 `expectedTarget` 的递送指令。每步最多等待 120 秒。断线、超时、查询、失败或 STOP 均中断衔接。关闭网页不会取消已提交的任务。
 
-独立 STOP 按钮始终向机械臂 1 发送停止请求。收到匹配的停稳和松爪确认前，控制台阻止对该臂下发其他动作。**原版控制器拒绝 STOP。新版控制器停稳后会松开夹爪，器械可能掉落。请单独核实机械臂状态。**
+独立 STOP 按钮始终向机械臂 1 发送停止请求。同一网关进程内，控制台会阻止对该臂下发其他动作，直到收到匹配的停稳和松爪确认。网关重启后，匹配的 `UNKNOWN / STOP_SESSION_ENDED` 回包会结束对旧 STOP 的等待，停止结果仍未确认。**原版控制器拒绝 STOP。新版控制器停稳后会松开夹爪，器械可能掉落。请单独核实机械臂状态。**

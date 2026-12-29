@@ -180,6 +180,18 @@ class VoiceOnly(unittest.TestCase):
             asyncio.run(self.service._dispatch(event, self.service._generation - 1))
             publish.assert_called_once_with('command', self.link.stop)
 
+    def test_prior_gateway_stop_ends_polling(self):
+        link = self.link
+        link.connected = True
+        link.peer_until = time.monotonic() + 90
+        with patch.object(link, '_publish'):
+            stop = link.send(dict(action='stop', target=None), link.revision)
+            packet = response(stop, 1, 'UNKNOWN', 'STOP_SESSION_ENDED', 'Gateway restarted')
+            link._message(None, None, SimpleNamespace(topic=PREFIX + 'response', retain=False,
+                                                      payload=json.dumps(packet).encode()))
+            self.assertIsNone(link.stop)
+            link.send(dict(action='move_to_startup_pose', target=None), link.revision)
+
     def test_stop_priority_and_separate_confirmation(self):
         link = self.link
         link.connected = True

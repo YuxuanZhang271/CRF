@@ -9,7 +9,7 @@ from uuid import uuid4
 import paho.mqtt.client as mqtt
 
 from utilities.mqtt_broker.presence import valid_heartbeat
-from utilities.mqtt_broker.protocol import TERMINAL_STATES, confirmed_grasp, confirmed_stop
+from utilities.mqtt_broker.protocol import TERMINAL_STATES, confirmed_grasp, confirmed_stop, previous_session_stop
 from utilities.mqtt_broker.session import DEVICE, PREFIX, RELEASE_TIMEOUT, STOP_TIMEOUT, parse_message
 from utilities.runtime.events import record_event
 from .mapping import TOOLS, scrub_task
@@ -248,7 +248,7 @@ class VoiceCoordinator:
             self._log(msg.topic, packet)
             if stopping:
                 self.stop_event_seq = seq
-                if confirmed_stop(body):
+                if confirmed_stop(body) or previous_session_stop(body):
                     self.stop = None
                     self.stop_unconfirmed = False
                     self.invalidate()
